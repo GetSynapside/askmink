@@ -234,17 +234,17 @@ export function InboxView({
               setFilter(v as 'all' | 'resolved_ai' | 'ticket_open' | 'lead_booked')
             }
           >
-            <TabsList className="w-full grid grid-cols-4 h-8">
-              <TabsTrigger value="all" className="text-[11px] px-1.5">
+            <TabsList className="w-full flex h-8">
+              <TabsTrigger value="all" className="flex-auto text-[11px] px-2">
                 {t?.inboxFilterAll || 'All'}
               </TabsTrigger>
-              <TabsTrigger value="resolved_ai" className="text-[11px] px-1.5">
+              <TabsTrigger value="resolved_ai" className="flex-auto text-[11px] px-2">
                 {t?.inboxFilterResolvedAi || 'AI'}
               </TabsTrigger>
-              <TabsTrigger value="ticket_open" className="text-[11px] px-1.5">
+              <TabsTrigger value="ticket_open" className="flex-auto text-[11px] px-2">
                 {t?.inboxFilterTicket || 'Ticket'}
               </TabsTrigger>
-              <TabsTrigger value="lead_booked" className="text-[11px] px-1.5">
+              <TabsTrigger value="lead_booked" className="flex-auto text-[11px] px-2">
                 {t?.inboxFilterLeadBooked || 'Lead'}
               </TabsTrigger>
             </TabsList>

@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Blocks,
   BookOpen,
   Bot,
   Calendar,
@@ -7,22 +8,22 @@ import {
   ChevronsUpDown,
   Code2,
   Copy,
+  Database,
   FileText,
   GitBranch,
   Globe,
   Inbox,
   KeyRound,
   LayoutDashboard,
-  LifeBuoy,
   LogOut,
   Menu,
-  MoreVertical,
   Paintbrush,
   Plus,
   Search,
   Settings,
   ShoppingBag,
   Sparkles,
+  Ticket,
   Trash2,
   User,
   Users,
@@ -205,6 +206,8 @@ export function App() {
   const [showEmbed, setShowEmbed] = useState(false);
   const [copiedSnippet, setCopiedSnippet] = useState(false);
   const [showQuickJump, setShowQuickJump] = useState(false);
+  const railRef = useRef<HTMLDivElement | null>(null);
+  const lastTabByContextRef = useRef<Record<string, string>>({});
 
   const t = DICT[lang];
 
@@ -258,22 +261,62 @@ export function App() {
     updateBrowserUrl(safeTab, activeAgentId || undefined, false);
   }
 
-  const navGroups = [
+  const inboxContext = {
+    id: 'inbox',
+    label: t.inbox,
+    icon: Inbox,
+    defaultTab: 'inbox',
+    items: [{ id: 'inbox', label: t.inbox, icon: Inbox }],
+  };
+
+  const appsContext = {
+    id: 'apps',
+    label: t.contextApps || 'App Settings',
+    icon: Blocks,
+    defaultTab: 'overview',
+    items: [
+      { id: 'overview', label: t.overview, icon: LayoutDashboard },
+      { id: 'workflow', label: t.workflowNavLabel || 'Workflow', icon: GitBranch },
+      { id: 'behavior', label: t.tabPromptRules, icon: FileText },
+      { id: 'widget', label: t.widgetStudio, icon: Paintbrush },
+      { id: 'playground', label: t.playground, icon: Sparkles },
+    ],
+  };
+
+  const settingsContext = {
+    id: 'settings',
+    label: t.contextSettings || t.settingsNavLabel || 'Settings',
+    icon: Settings,
+    defaultTab: 'webhooks',
+    items: [
+      { id: 'webhooks', label: t.webhooks, icon: Webhook },
+      { id: 'account/byok', label: t.byokNavLabel || 'BYOK', icon: KeyRound },
+      { id: 'account/settings', label: t.settingsNavLabel || 'Settings', icon: Settings },
+    ],
+  };
+
+  const primaryContexts = [
+    inboxContext,
+    appsContext,
     {
-      id: 'core',
-      label: t.navGroupCore,
-      items: [
-        { id: 'overview', label: t.overview, icon: LayoutDashboard },
-        { id: 'workflow', label: t.workflowNavLabel || 'Workflow', icon: GitBranch },
-        { id: 'behavior', label: t.tabPromptRules, icon: FileText },
-        { id: 'widget', label: t.widgetStudio, icon: Paintbrush },
-        { id: 'playground', label: t.playground, icon: Sparkles },
-        { id: 'inbox', label: t.inbox, icon: Inbox },
-      ],
+      id: 'tickets',
+      label: t.contextTickets || t.tickets,
+      icon: Ticket,
+      defaultTab: 'tickets',
+      items: [{ id: 'tickets', label: t.tickets, icon: Ticket }],
     },
     {
-      id: 'knowledge',
-      label: t.navGroupKnowledge,
+      id: 'leads',
+      label: t.contextLeads || t.navLeads,
+      icon: Users,
+      defaultTab: 'leads',
+      items: [{ id: 'leads', label: t.navLeads, icon: Users }],
+    },
+    {
+      id: 'data',
+      label: t.contextData || 'Information & Data',
+      icon: Database,
+      defaultTab: 'knowledge',
       items: [
         { id: 'knowledge', label: t.knowledge, icon: BookOpen },
         { id: 'tools', label: t.tools, icon: Wrench },
@@ -281,25 +324,41 @@ export function App() {
         { id: 'schedule', label: t.schedule, icon: Calendar },
       ],
     },
-    {
-      id: 'operations',
-      label: t.navGroupOperations,
-      items: [
-        { id: 'tickets', label: t.tickets, icon: LifeBuoy },
-        { id: 'leads', label: t.navLeads, icon: Users },
-        { id: 'webhooks', label: t.webhooks, icon: Webhook },
-      ],
-    },
   ];
 
-  const accountNavItems = [
-    { id: 'account/byok', label: t.byokNavLabel || 'BYOK', icon: KeyRound },
-    { id: 'account/settings', label: t.settingsNavLabel || 'Settings', icon: Settings },
+  const appContexts = [...primaryContexts, settingsContext];
+
+  const activeContext =
+    appContexts.find((ctx) => ctx.items.some((item) => item.id === tab)) ??
+    (tab === 'account/profile' ? settingsContext : appsContext);
+  const showContextSidebar = activeContext.items.length > 1;
+
+  const allNavItems = [
+    ...appContexts.flatMap((c) => c.items),
     { id: 'account/profile', label: t.profileNavLabel || 'Profile', icon: User },
   ];
-
-  const allNavItems = [...navGroups.flatMap((g) => g.items), ...accountNavItems];
   const currentNav = allNavItems.find((n) => n.id === tab);
+
+  function handleSelectContext(contextId: string) {
+    const ctx = appContexts.find((c) => c.id === contextId);
+    if (!ctx) return;
+    if (activeContext.id === ctx.id && ctx.items.some((item) => item.id === tab)) {
+      return;
+    }
+    const remembered = lastTabByContextRef.current[ctx.id];
+    const targetTab =
+      remembered && ctx.items.some((item) => item.id === remembered)
+        ? remembered
+        : ctx.defaultTab;
+    handleSelectTab(targetTab);
+  }
+
+  useEffect(() => {
+    const owner = appContexts.find((ctx) => ctx.items.some((item) => item.id === tab));
+    if (owner) {
+      lastTabByContextRef.current[owner.id] = tab;
+    }
+  }, [tab]);
 
   async function loadAgents(preferredId?: string) {
     try {
@@ -426,6 +485,114 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  // Progressive enhancement for interestfor tooltips in browsers without native support
+  useEffect(() => {
+    const rail = railRef.current;
+    if (!rail || typeof window === 'undefined') return;
+    if ('interestForElement' in HTMLButtonElement.prototype) return;
+
+    const supportsAnchor =
+      typeof CSS !== 'undefined' && CSS.supports('position-area', 'inline-end');
+    let hideTimer: number | null = null;
+    let activeTooltip: HTMLElement | null = null;
+
+    const clearTimer = () => {
+      if (hideTimer !== null) {
+        window.clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+    };
+
+    const showFor = (trigger: HTMLElement) => {
+      const targetId = trigger.getAttribute('interestfor');
+      if (!targetId) return;
+      const tip = document.getElementById(targetId);
+      if (!tip) return;
+      clearTimer();
+      if (activeTooltip && activeTooltip !== tip) {
+        try {
+          activeTooltip.hidePopover?.();
+        } catch {
+          // Ignore popover errors on older browsers
+        }
+      }
+      if (!supportsAnchor) {
+        const rect = trigger.getBoundingClientRect();
+        tip.style.left = `${rect.right + 8}px`;
+        tip.style.top = `${rect.top + rect.height / 2}px`;
+        tip.style.transform = 'translateY(-50%)';
+      }
+      try {
+        tip.showPopover?.();
+        activeTooltip = tip;
+      } catch {
+        // Ignore if popover API is unavailable
+      }
+    };
+
+    const scheduleHide = (tip: HTMLElement) => {
+      clearTimer();
+      hideTimer = window.setTimeout(() => {
+        try {
+          tip.hidePopover?.();
+        } catch {
+          // Ignore popover errors
+        }
+        if (activeTooltip === tip) activeTooltip = null;
+      }, 100);
+    };
+
+    const onPointerOver = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      const trigger = target?.closest<HTMLElement>('[interestfor]');
+      if (trigger) {
+        showFor(trigger);
+        return;
+      }
+      if (target?.closest('.rail-tooltip')) {
+        clearTimer();
+      }
+    };
+
+    const onPointerOut = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      const trigger = target?.closest<HTMLElement>('[interestfor]');
+      const tip = target?.closest<HTMLElement>('.rail-tooltip');
+      if (trigger) {
+        const id = trigger.getAttribute('interestfor');
+        const el = id ? document.getElementById(id) : null;
+        if (el) scheduleHide(el);
+      } else if (tip) {
+        scheduleHide(tip);
+      }
+    };
+
+    const onFocusIn = (e: FocusEvent) => {
+      const trigger = (e.target as HTMLElement | null)?.closest<HTMLElement>('[interestfor]');
+      if (trigger) showFor(trigger);
+    };
+
+    const onFocusOut = (e: FocusEvent) => {
+      const trigger = (e.target as HTMLElement | null)?.closest<HTMLElement>('[interestfor]');
+      if (!trigger) return;
+      const id = trigger.getAttribute('interestfor');
+      const el = id ? document.getElementById(id) : null;
+      if (el) scheduleHide(el);
+    };
+
+    rail.addEventListener('pointerover', onPointerOver);
+    rail.addEventListener('pointerout', onPointerOut);
+    rail.addEventListener('focusin', onFocusIn);
+    rail.addEventListener('focusout', onFocusOut);
+    return () => {
+      clearTimer();
+      rail.removeEventListener('pointerover', onPointerOver);
+      rail.removeEventListener('pointerout', onPointerOut);
+      rail.removeEventListener('focusin', onFocusIn);
+      rail.removeEventListener('focusout', onFocusOut);
+    };
+  }, [user, agentsLoaded, agents.length]);
+
   async function confirmDeleteAgent() {
     if (!agentPendingDelete || deletingAgent) return;
     setDeletingAgent(true);
@@ -521,6 +688,52 @@ export function App() {
     ? `<script src="${window.location.origin}/widget.js" data-agent="${activeAgent.id}"></script>`
     : '';
 
+  const renderContextNav = () => (
+    <nav aria-label={activeContext.label} className="flex-1 overflow-y-auto sidebar-scroll px-2.5 py-3">
+      <ul className="space-y-0.5">
+        {activeContext.items.map((item) => {
+          const Icon = item.icon;
+          const isActive = tab === item.id;
+          const isAccountItem = ACCOUNT_TABS.has(item.id);
+          const href =
+            !isAccountItem && activeAgentId
+              ? `/${item.id}?agent=${encodeURIComponent(activeAgentId)}`
+              : `/${item.id}`;
+          return (
+            <li key={item.id}>
+              <a
+                href={href}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                    return;
+                  }
+                  e.preventDefault();
+                  handleSelectTab(item.id);
+                }}
+                aria-current={isActive ? 'page' : undefined}
+                className={cn(
+                  'nav-item w-full px-2.5 py-2 rounded-lg text-[13px] flex items-center gap-2.5 transition text-left',
+                  isActive
+                    ? 'bg-accent text-accent-foreground font-semibold ring-1 ring-inset ring-border'
+                    : 'text-muted-foreground font-medium hover:bg-accent/60 hover:text-foreground'
+                )}
+              >
+                <Icon
+                  className={cn(
+                    'size-4 shrink-0',
+                    isActive ? 'text-foreground' : 'text-muted-foreground'
+                  )}
+                  aria-hidden="true"
+                />
+                <span className="truncate">{item.label}</span>
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+    </nav>
+  );
+
   return (
     <div className="h-screen flex bg-background overflow-hidden">
       {/* Mobile backdrop */}
@@ -532,257 +745,124 @@ export function App() {
         />
       )}
 
-      {/* Unified Primary Sidebar */}
+      {/* Left Icon-Only Context Rail (+ Mobile Context Drawer) */}
       <aside
         id="primary-sidebar"
         className={cn(
-          'fixed inset-y-0 left-0 z-40 w-64 bg-sidebar border-r border-sidebar-border flex flex-col shrink-0 transition-transform duration-200 ease-out lg:static lg:translate-x-0',
+          'fixed inset-y-0 left-0 z-40 bg-sidebar border-r border-sidebar-border flex flex-row shrink-0 transition-transform duration-200 ease-out lg:static lg:translate-x-0 lg:w-14',
+          showContextSidebar ? 'w-[280px]' : 'w-14',
           mobileMenuOpen ? 'translate-x-0 shadow-xl' : '-translate-x-full'
         )}
       >
-        {/* Brand Header */}
-        <div className="h-14 px-4 border-b border-sidebar-border flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div
-              className="size-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center shadow-xs shrink-0"
-              aria-hidden="true"
-            >
-              <Sparkles className="size-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="font-semibold text-sm text-foreground leading-tight truncate">
-                Askmink
-              </div>
-              <div className="text-[10px] text-muted-foreground leading-tight truncate">
-                {t.bySynapside}
-              </div>
-            </div>
-          </div>
-
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={() => setMobileMenuOpen(false)}
-            aria-label={t.closeMenu}
-            className="lg:hidden"
-          >
-            <X className="size-4" aria-hidden="true" />
-          </Button>
-        </div>
-
-        {/* Agent Switcher (shadcn DropdownMenu) */}
-        <div className="p-3 border-b border-sidebar-border/70">
-          {activeAgent ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="w-full p-2 rounded-xl border border-border bg-muted/40 hover:bg-accent/70 transition flex items-center gap-2.5 text-left cursor-pointer"
-                >
-                  <span
-                    className="size-8 rounded-lg text-white flex items-center justify-center shrink-0"
-                    style={{ backgroundColor: activeAgent.primaryColor || '#2563EB' }}
-                    aria-hidden="true"
-                  >
-                    <Bot className="size-4" />
-                  </span>
-                  <span className="flex-1 min-w-0 text-xs font-semibold text-foreground truncate">
-                    {activeAgent.name}
-                  </span>
-                  <ChevronsUpDown
-                    className="size-3.5 text-muted-foreground shrink-0"
-                    aria-hidden="true"
-                  />
-                </button>
-              </DropdownMenuTrigger>
-
-              <DropdownMenuContent align="start" className="w-[232px]">
-                <DropdownMenuLabel>
-                  {t.agentsSection} ({agents.length})
-                </DropdownMenuLabel>
-                <div className="max-h-52 overflow-y-auto sidebar-scroll space-y-0.5">
-                  {agents.map((a) => {
-                    const isSelected = activeAgent.id === a.id;
-                    return (
-                      <div key={a.id} className="flex items-center gap-1 group">
-                        <DropdownMenuItem
-                          onSelect={() => setActiveAgentId(a.id)}
-                          className={cn(
-                            'flex-1 min-w-0 justify-between',
-                            isSelected && 'bg-accent font-semibold text-accent-foreground'
-                          )}
-                        >
-                          <span className="truncate">{a.name}</span>
-                          {isSelected && <Check className="size-3.5 shrink-0" aria-hidden="true" />}
-                        </DropdownMenuItem>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`${t.deleteAgent}: ${a.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setAgentPendingDelete(a);
-                          }}
-                          className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shrink-0"
-                        >
-                          <Trash2 className="size-3.5" aria-hidden="true" />
-                        </Button>
-                      </div>
-                    );
-                  })}
-                </div>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onSelect={() => setShowNewAgentWizard(true)}
-                  className="font-medium"
-                >
-                  <Plus className="size-3.5" aria-hidden="true" />
-                  <span>{t.newAgent}</span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : (
-            <Button type="button" onClick={() => setShowNewAgentWizard(true)} className="w-full">
-              <Plus className="size-3.5" aria-hidden="true" />
-              <span>{t.newAgent}</span>
-            </Button>
+        {/* Left Icon-Only Context Rail */}
+        <div
+          ref={railRef}
+          className={cn(
+            'rail-container w-14 shrink-0 bg-muted/40 flex flex-col items-center justify-between py-3',
+            showContextSidebar && 'border-r border-sidebar-border lg:border-r-0'
           )}
-        </div>
-
-        {/* Grouped Navigation */}
-        <nav aria-label="Primary" className="flex-1 overflow-y-auto sidebar-scroll px-3 py-3 space-y-5">
-          {navGroups.map((group) => (
-            <div key={group.id}>
-              <div className="px-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
-                {group.label}
-              </div>
-              <ul className="space-y-0.5">
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = tab === item.id;
-                  const isAccountItem = ACCOUNT_TABS.has(item.id);
-                  const href =
-                    !isAccountItem && activeAgentId
-                      ? `/${item.id}?agent=${encodeURIComponent(activeAgentId)}`
-                      : `/${item.id}`;
-                  return (
-                    <li key={item.id}>
-                      <a
-                        href={href}
-                        onClick={(e) => {
-                          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
-                            return;
-                          }
-                          e.preventDefault();
-                          handleSelectTab(item.id);
-                        }}
-                        aria-current={isActive ? 'page' : undefined}
-                        className={cn(
-                          'nav-item w-full px-2.5 py-2 rounded-lg text-[13px] flex items-center gap-2.5 transition text-left',
-                          isActive
-                            ? 'bg-accent text-accent-foreground font-semibold ring-1 ring-inset ring-border'
-                            : 'text-muted-foreground font-medium hover:bg-accent/60 hover:text-foreground'
-                        )}
-                      >
-                        <Icon
-                          className={cn(
-                            'size-4 shrink-0',
-                            isActive ? 'text-foreground' : 'text-muted-foreground'
-                          )}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">{item.label}</span>
-                      </a>
-                    </li>
-                  );
-                })}
-              </ul>
+        >
+          <div className="flex flex-col items-center gap-3 w-full">
+            <button
+              type="button"
+              onClick={() => handleSelectTab('overview')}
+              aria-label="Askmink"
+              {...({ interestfor: 'rail-tip-brand' } as any)}
+              className="size-9 rounded-xl bg-primary text-primary-foreground flex items-center justify-center shadow-xs hover:opacity-90 transition cursor-pointer"
+            >
+              <Sparkles className="size-4" aria-hidden="true" />
+            </button>
+            <div id="rail-tip-brand" popover="hint" role="tooltip" className="rail-tooltip">
+              Askmink
             </div>
-          ))}
-        </nav>
 
-        {/* Bottom Sidebar: BYOK + Settings + User Profile Submenu */}
-        <div className="shrink-0 bg-sidebar">
-          <nav
-            aria-label={t.accountSectionLabel || 'Account'}
-            className="px-3 pt-2 pb-1.5"
-          >
-            <ul className="space-y-0.5">
-              {[
-                { id: 'account/byok', label: t.byokNavLabel || 'BYOK', icon: KeyRound },
-                { id: 'account/settings', label: t.settingsNavLabel || 'Settings', icon: Settings },
-              ].map((item) => {
-                const Icon = item.icon;
-                const isActive = tab === item.id;
+            <nav
+              aria-label={t.contextNavLabel || 'Application contexts'}
+              className="flex flex-col items-center gap-1.5 w-full px-2"
+            >
+              {primaryContexts.map((ctx) => {
+                const Icon = ctx.icon;
+                const isContextActive = activeContext.id === ctx.id;
+                const tooltipId = `rail-tip-${ctx.id}`;
                 return (
-                  <li key={item.id}>
-                    <a
-                      href={`/${item.id}`}
-                      onClick={(e) => {
-                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
-                          return;
-                        }
-                        e.preventDefault();
-                        handleSelectTab(item.id);
-                      }}
-                      aria-current={isActive ? 'page' : undefined}
+                  <div key={ctx.id} className="flex justify-center w-full">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectContext(ctx.id)}
+                      aria-label={ctx.label}
+                      aria-current={isContextActive ? 'page' : undefined}
+                      {...({ interestfor: tooltipId } as any)}
                       className={cn(
-                        'nav-item w-full px-2.5 py-2 rounded-lg text-[13px] flex items-center gap-2.5 transition text-left',
-                        isActive
-                          ? 'text-foreground font-semibold'
-                          : 'text-muted-foreground font-medium hover:bg-accent/60 hover:text-foreground'
+                        'rail-item size-9 rounded-lg flex items-center justify-center transition cursor-pointer',
+                        isContextActive
+                          ? 'bg-accent text-foreground ring-1 ring-inset ring-border shadow-2xs'
+                          : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground'
                       )}
                     >
-                      <Icon
-                        className={cn(
-                          'size-4 shrink-0',
-                          isActive ? 'text-foreground' : 'text-muted-foreground'
-                        )}
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">{item.label}</span>
-                    </a>
-                  </li>
+                      <Icon className="size-[18px]" aria-hidden="true" />
+                    </button>
+                    <div id={tooltipId} popover="hint" role="tooltip" className="rail-tooltip">
+                      {ctx.label}
+                    </div>
+                  </div>
                 );
               })}
-            </ul>
-          </nav>
+            </nav>
+          </div>
 
-          <div className="px-3 pb-3 pt-1">
+          {/* Bottom of Icon Rail: Settings Context + User Avatar */}
+          <div className="flex flex-col items-center gap-2 w-full px-2 pt-3 border-t border-sidebar-border/60">
+            {(() => {
+              const SettingsIcon = settingsContext.icon;
+              const isSettingsActive = activeContext.id === settingsContext.id;
+              const tooltipId = `rail-tip-${settingsContext.id}`;
+              return (
+                <div className="flex justify-center w-full">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectContext(settingsContext.id)}
+                    aria-label={settingsContext.label}
+                    aria-current={isSettingsActive ? 'page' : undefined}
+                    {...({ interestfor: tooltipId } as any)}
+                    className={cn(
+                      'rail-item size-9 rounded-lg flex items-center justify-center transition cursor-pointer',
+                      isSettingsActive
+                        ? 'bg-accent text-foreground ring-1 ring-inset ring-border shadow-2xs'
+                        : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground'
+                    )}
+                  >
+                    <SettingsIcon className="size-[18px]" aria-hidden="true" />
+                  </button>
+                  <div id={tooltipId} popover="hint" role="tooltip" className="rail-tooltip">
+                    {settingsContext.label}
+                  </div>
+                </div>
+              );
+            })()}
+
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
-                  className="w-full p-2 rounded-xl border border-transparent hover:border-border bg-muted/40 hover:bg-accent/70 data-[state=open]:bg-accent data-[state=open]:border-border transition flex items-center gap-2.5 text-left cursor-pointer"
+                  aria-label={user?.name || t.accountSectionLabel || 'Account'}
+                  {...({ interestfor: 'rail-tip-account' } as any)}
+                  className="size-9 rounded-lg flex items-center justify-center hover:bg-accent/70 data-[state=open]:bg-accent transition cursor-pointer"
                 >
-                  <Avatar className="size-8 rounded-lg shrink-0">
-                    <AvatarFallback className="rounded-lg bg-primary/10 text-primary text-xs font-semibold">
+                  <Avatar className="size-7 rounded-lg">
+                    <AvatarFallback className="rounded-lg bg-primary/10 text-primary text-[11px] font-semibold">
                       {getUserInitials(user?.name, user?.email)}
                     </AvatarFallback>
                   </Avatar>
-                  <span className="flex-1 min-w-0">
-                    <span className="block text-xs font-semibold text-foreground leading-tight truncate">
-                      {user?.name || t.accountSectionLabel || 'Account'}
-                    </span>
-                    {user?.email && (
-                      <span className="block text-[11px] text-muted-foreground leading-tight truncate mt-0.5">
-                        {maskEmail(user.email)}
-                      </span>
-                    )}
-                  </span>
-                  <MoreVertical
-                    className="size-4 text-muted-foreground shrink-0"
-                    aria-hidden="true"
-                  />
                 </button>
               </DropdownMenuTrigger>
+              <div id="rail-tip-account" popover="hint" role="tooltip" className="rail-tooltip">
+                {user?.name || t.accountSectionLabel || 'Account'}
+              </div>
 
               <DropdownMenuContent
-                side="top"
-                align="start"
-                sideOffset={8}
+                side="right"
+                align="end"
+                sideOffset={10}
                 className="w-[232px]"
               >
                 <div className="rounded-lg bg-muted/60 px-2.5 py-2 mb-1">
@@ -845,6 +925,28 @@ export function App() {
             </DropdownMenu>
           </div>
         </div>
+
+        {/* Mobile-only Context Sidebar Panel inside drawer */}
+        {showContextSidebar && (
+          <div className="flex-1 min-w-0 flex flex-col bg-sidebar lg:hidden">
+            <div className="h-14 px-3.5 border-b border-sidebar-border flex items-center justify-between gap-2 shrink-0">
+              <span className="font-semibold text-sm text-foreground truncate">
+                {activeContext.label}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label={t.closeMenu}
+                className="shrink-0"
+              >
+                <X className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
+            {renderContextNav()}
+          </div>
+        )}
       </aside>
 
       {/* Main Column: Topbar + Main Canvas */}
@@ -864,25 +966,112 @@ export function App() {
               <Menu className="size-4" aria-hidden="true" />
             </Button>
 
-            {(() => {
-              const breadcrumbContext = ACCOUNT_TABS.has(tab)
-                ? t.accountSectionLabel || 'Account'
-                : activeAgent?.name?.trim() || '';
-              const breadcrumbLabel = currentNav?.label?.trim() || '';
-              return (
-                <div className="text-xs text-muted-foreground truncate">
-                  {breadcrumbContext && (
-                    <span className="hidden sm:inline">
-                      {breadcrumbContext}
-                      {breadcrumbLabel ? ' / ' : ''}
+            {ACCOUNT_TABS.has(tab) ? (
+              <div className="text-xs text-muted-foreground truncate">
+                <span className="hidden sm:inline">
+                  {t.accountSectionLabel || 'Account'}
+                  {currentNav?.label ? ' / ' : ''}
+                </span>
+                {currentNav?.label && (
+                  <span className="font-semibold text-foreground">{currentNav.label}</span>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 min-w-0">
+                {activeAgent ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label={`${t.activeAgent}: ${activeAgent.name}`}
+                        className="h-8 px-2 rounded-lg border border-border bg-muted/40 hover:bg-accent/70 transition flex items-center gap-2 text-left max-w-[200px] sm:max-w-[240px] cursor-pointer"
+                      >
+                        <span
+                          className="size-5 rounded-md text-white flex items-center justify-center shrink-0"
+                          style={{ backgroundColor: activeAgent.primaryColor || '#2563EB' }}
+                          aria-hidden="true"
+                        >
+                          <Bot className="size-3.5" />
+                        </span>
+                        <span className="text-xs font-semibold text-foreground truncate">
+                          {activeAgent.name}
+                        </span>
+                        <ChevronsUpDown
+                          className="size-3.5 text-muted-foreground shrink-0"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </DropdownMenuTrigger>
+
+                    <DropdownMenuContent align="start" className="w-[240px]">
+                      <DropdownMenuLabel>
+                        {t.agentsSection} ({agents.length})
+                      </DropdownMenuLabel>
+                      <div className="max-h-52 overflow-y-auto sidebar-scroll space-y-0.5">
+                        {agents.map((a) => {
+                          const isSelected = activeAgent.id === a.id;
+                          return (
+                            <div key={a.id} className="flex items-center gap-1 group">
+                              <DropdownMenuItem
+                                onSelect={() => setActiveAgentId(a.id)}
+                                className={cn(
+                                  'flex-1 min-w-0 justify-between',
+                                  isSelected && 'bg-accent font-semibold text-accent-foreground'
+                                )}
+                              >
+                                <span className="truncate">{a.name}</span>
+                                {isSelected && (
+                                  <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                                )}
+                              </DropdownMenuItem>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`${t.deleteAgent}: ${a.name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setAgentPendingDelete(a);
+                                }}
+                                className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shrink-0"
+                              >
+                                <Trash2 className="size-3.5" aria-hidden="true" />
+                              </Button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onSelect={() => setShowNewAgentWizard(true)}
+                        className="font-medium"
+                      >
+                        <Plus className="size-3.5" aria-hidden="true" />
+                        <span>{t.newAgent}</span>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => setShowNewAgentWizard(true)}
+                  >
+                    <Plus className="size-3.5" aria-hidden="true" />
+                    <span>{t.newAgent}</span>
+                  </Button>
+                )}
+
+                {currentNav?.label && (
+                  <div className="hidden sm:flex items-center gap-2 text-xs text-muted-foreground min-w-0">
+                    <span aria-hidden="true">/</span>
+                    <span className="font-semibold text-foreground truncate">
+                      {currentNav.label}
                     </span>
-                  )}
-                  {breadcrumbLabel && (
-                    <span className="font-semibold text-foreground">{breadcrumbLabel}</span>
-                  )}
-                </div>
-              );
-            })()}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <Button
@@ -916,7 +1105,17 @@ export function App() {
           </div>
         </header>
 
-        <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+          {showContextSidebar && (
+            <aside
+              aria-label={activeContext.label}
+              className="hidden lg:flex w-56 shrink-0 border-r border-sidebar-border bg-sidebar flex-col"
+            >
+              {renderContextNav()}
+            </aside>
+          )}
+
+          <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
           {tab === 'account/byok' ? (
             <SettingsByokView
               t={t}
@@ -991,7 +1190,8 @@ export function App() {
               {tab === 'webhooks' && <WebhooksView agent={activeAgent} lang={lang} t={t} />}
             </>
           )}
-        </main>
+          </main>
+        </div>
       </div>
 
       {/* New Agent Essential Onboarding Modal */}
