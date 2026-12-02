@@ -7,6 +7,7 @@ import {
   type SupportedLanguage,
 } from '@askmink/shared';
 import { apiRequest } from '@/lib/api';
+import { AskminkLogo } from '@/components/AskminkLogo';
 import { getAgentTemplates, type AgentTemplateId } from '@/lib/workflow';
 import { cn } from '@/lib/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -282,10 +283,10 @@ export function AgentOnboardingFlow({
         <header className="h-14 px-5 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2">
             <div
-              className="size-7 rounded-lg bg-primary text-primary-foreground flex items-center justify-center"
+              className="size-7 rounded-lg bg-white border border-border/60 flex items-center justify-center overflow-hidden"
               aria-hidden="true"
             >
-              <Sparkles className="size-3.5" />
+              <AskminkLogo className="size-6" />
             </div>
             <span className="font-semibold text-sm text-foreground">Askmink</span>
           </div>

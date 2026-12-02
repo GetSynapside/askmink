@@ -3,6 +3,7 @@ import {
   Blocks,
   BookOpen,
   Bot,
+  Building2,
   Calendar,
   Check,
   ChevronsUpDown,
@@ -26,18 +27,29 @@ import {
   Ticket,
   Trash2,
   User,
+  UserPlus,
   Users,
   Webhook,
   Wrench,
   X,
 } from 'lucide-react';
 import type { SupportedLanguage } from '@askmink/shared';
-import { apiRequest, fetchAuthSession } from '@/lib/api';
+import {
+  apiRequest,
+  fetchAuthSession,
+  setActiveWorkspaceId,
+  type AuthSessionResponse,
+  type WorkspaceSummary,
+} from '@/lib/api';
 import { DICT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
+import { AskminkLogo } from '@/components/AskminkLogo';
+import { useCloudAuth } from '@/components/CloudAuthBridge';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
   Dialog,
   DialogContent,
@@ -77,6 +89,8 @@ import {
   CommandList,
 } from '@/components/ui/command';
 import { AuthScreen } from '@/components/AuthScreen';
+import { InviteAcceptScreen } from '@/components/InviteAcceptScreen';
+import { TeamView } from '@/components/TeamView';
 import { OverviewView } from '@/components/OverviewView';
 import { BehaviorView } from '@/components/BehaviorView';
 import { PlaygroundView } from '@/components/PlaygroundView';
@@ -126,7 +140,7 @@ function maskEmail(email?: string): string {
   return `${visible}***@${domain}`;
 }
 
-const ACCOUNT_TABS = new Set(['account/byok', 'account/settings', 'account/profile']);
+const ACCOUNT_TABS = new Set(['account/byok', 'account/settings', 'account/profile', 'account/team']);
 
 const VALID_TABS = new Set([
   'overview',
@@ -145,7 +159,14 @@ const VALID_TABS = new Set([
   'account/byok',
   'account/settings',
   'account/profile',
+  'account/team',
 ]);
+
+function resolveInviteTokenFromLocation(): string | null {
+  if (typeof window === 'undefined') return null;
+  const match = /^\/invite\/([^/]+)\/?$/.exec(window.location.pathname);
+  return match?.[1] ? decodeURIComponent(match[1]) : null;
+}
 
 function resolveInitialLanguage(): SupportedLanguage {
   try {
@@ -174,6 +195,9 @@ function resolveTabFromLocation(): string {
   if (path === 'account/profile' || path === 'profile') {
     return 'account/profile';
   }
+  if (path === 'account/team' || path === 'team') {
+    return 'account/team';
+  }
   const seg = path.split('/')[0] || '';
   return VALID_TABS.has(seg) ? seg : 'overview';
 }
@@ -189,14 +213,35 @@ function resolveAgentIdFromLocation(): string {
   }
 }
 
-export function App() {
-  const [user, setUser] = useState<any>(null);
+export function App({ initialSession }: { initialSession?: AuthSessionResponse }) {
+  const cloudAuth = useCloudAuth();
+  const [appMode, setAppMode] = useState<'self-hosted' | 'cloud'>(
+    initialSession?.mode ?? 'self-hosted'
+  );
+  const [registrationOpen, setRegistrationOpen] = useState<boolean>(
+    initialSession?.registrationOpen ?? false
+  );
+  const [clerkConfigured, setClerkConfigured] = useState<boolean>(
+    Boolean(initialSession?.clerkPublishableKey)
+  );
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>(
+    initialSession?.workspaces ?? []
+  );
+  const [inviteToken, setInviteToken] = useState<string | null>(resolveInviteTokenFromLocation);
+  const [showNewWorkspaceDialog, setShowNewWorkspaceDialog] = useState(false);
+  const [newWorkspaceName, setNewWorkspaceName] = useState('');
+  const [creatingWorkspace, setCreatingWorkspace] = useState(false);
+  const [user, setUser] = useState<any>(initialSession?.user ?? null);
   const [checking, setChecking] = useState(true);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
   const [agents, setAgents] = useState<any[]>([]);
   const [activeAgentId, setActiveAgentIdState] = useState<string>(resolveAgentIdFromLocation);
   const [overview, setOverview] = useState<any>(null);
   const [tab, setTabState] = useState<string>(resolveTabFromLocation);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [pendingTab, setPendingTab] = useState<string | null>(null);
+  const [savingPendingTab, setSavingPendingTab] = useState(false);
+  const saveHandlerRef = useRef<(() => Promise<boolean>) | null>(null);
   const [lang, setLangState] = useState<SupportedLanguage>(resolveInitialLanguage);
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -209,7 +254,7 @@ export function App() {
   const railRef = useRef<HTMLDivElement | null>(null);
   const lastTabByContextRef = useRef<Record<string, string>>({});
 
-  const t = DICT[lang];
+  const t: Record<string, string> = DICT[lang];
 
   function setLang(next: SupportedLanguage) {
     setLangState(next);
@@ -256,10 +301,53 @@ export function App() {
 
   function handleSelectTab(nextTab: string) {
     const safeTab = VALID_TABS.has(nextTab) ? nextTab : 'overview';
+    if (safeTab !== tab && hasUnsavedChanges) {
+      setPendingTab(safeTab);
+      return;
+    }
     setTabState(safeTab);
     setMobileMenuOpen(false);
     updateBrowserUrl(safeTab, activeAgentId || undefined, false);
   }
+
+  function confirmLeaveTab() {
+    if (!pendingTab) return;
+    const target = pendingTab;
+    setPendingTab(null);
+    setHasUnsavedChanges(false);
+    setTabState(target);
+    setMobileMenuOpen(false);
+    updateBrowserUrl(target, activeAgentId || undefined, false);
+  }
+
+  async function saveAndLeaveTab() {
+    if (!pendingTab) return;
+    if (!saveHandlerRef.current) {
+      confirmLeaveTab();
+      return;
+    }
+    setSavingPendingTab(true);
+    try {
+      const ok = await saveHandlerRef.current();
+      if (ok) {
+        confirmLeaveTab();
+      } else {
+        setPendingTab(null);
+      }
+    } finally {
+      setSavingPendingTab(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedChanges]);
 
   const inboxContext = {
     id: 'inbox',
@@ -273,9 +361,8 @@ export function App() {
     id: 'apps',
     label: t.contextApps || 'App Settings',
     icon: Blocks,
-    defaultTab: 'overview',
+    defaultTab: 'workflow',
     items: [
-      { id: 'overview', label: t.overview, icon: LayoutDashboard },
       { id: 'workflow', label: t.workflowNavLabel || 'Workflow', icon: GitBranch },
       { id: 'behavior', label: t.tabPromptRules, icon: FileText },
       { id: 'widget', label: t.widgetStudio, icon: Paintbrush },
@@ -287,11 +374,36 @@ export function App() {
     id: 'settings',
     label: t.contextSettings || t.settingsNavLabel || 'Settings',
     icon: Settings,
-    defaultTab: 'webhooks',
+    defaultTab: 'account/profile',
+    groups: [
+      {
+        id: 'account',
+        label: t.settingsGroupAccount || t.accountSectionLabel || 'Account',
+        items: [
+          { id: 'account/profile', label: t.profileNavLabel || 'Profile', icon: User },
+          { id: 'account/team', label: t.teamNavLabel || 'Team', icon: UserPlus },
+        ],
+      },
+      {
+        id: 'workspace',
+        label: t.settingsGroupWorkspace || t.workspaceLabel || 'Workspace',
+        items: [
+          { id: 'account/byok', label: t.byokNavLabel || 'BYOK', icon: KeyRound },
+          { id: 'account/settings', label: t.settingsNavLabel || 'Settings', icon: Settings },
+        ],
+      },
+      {
+        id: 'agent',
+        label: t.settingsGroupAgent || t.agentLabel || 'Agent',
+        items: [{ id: 'webhooks', label: t.webhooks, icon: Webhook }],
+      },
+    ],
     items: [
-      { id: 'webhooks', label: t.webhooks, icon: Webhook },
+      { id: 'account/profile', label: t.profileNavLabel || 'Profile', icon: User },
+      { id: 'account/team', label: t.teamNavLabel || 'Team', icon: UserPlus },
       { id: 'account/byok', label: t.byokNavLabel || 'BYOK', icon: KeyRound },
       { id: 'account/settings', label: t.settingsNavLabel || 'Settings', icon: Settings },
+      { id: 'webhooks', label: t.webhooks, icon: Webhook },
     ],
   };
 
@@ -331,12 +443,9 @@ export function App() {
   const activeContext =
     appContexts.find((ctx) => ctx.items.some((item) => item.id === tab)) ??
     (tab === 'account/profile' ? settingsContext : appsContext);
-  const showContextSidebar = activeContext.items.length > 1;
+  const showContextSidebar = tab !== 'overview' && activeContext.items.length > 1;
 
-  const allNavItems = [
-    ...appContexts.flatMap((c) => c.items),
-    { id: 'account/profile', label: t.profileNavLabel || 'Profile', icon: User },
-  ];
+  const allNavItems = appContexts.flatMap((c) => c.items);
   const currentNav = allNavItems.find((n) => n.id === tab);
 
   function handleSelectContext(contextId: string) {
@@ -380,12 +489,21 @@ export function App() {
   }
 
   useEffect(() => {
+    if (cloudAuth.enabled && !cloudAuth.isLoaded) return;
     let cancelled = false;
-    fetchAuthSession()
+    setChecking(true);
+    fetchAuthSession(true)
       .then((res) => {
         if (cancelled) return;
+        setAppMode(res.mode);
+        setRegistrationOpen(res.registrationOpen);
+        setClerkConfigured(Boolean(res.clerkPublishableKey));
+        setWorkspaces(res.workspaces || []);
         if (res.authenticated && res.user) {
           setUser(res.user);
+          if (res.user.workspaceId) {
+            setActiveWorkspaceId(res.user.workspaceId);
+          }
           return loadAgents();
         }
         setUser(null);
@@ -406,7 +524,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [cloudAuth.enabled, cloudAuth.isLoaded, cloudAuth.isSignedIn]);
 
   // Ensure canonical URL path once authenticated
   useEffect(() => {
@@ -612,11 +730,52 @@ export function App() {
     }
   }
 
+  async function handleSwitchWorkspace(nextWorkspaceId: string) {
+    if (!nextWorkspaceId || nextWorkspaceId === user?.workspaceId) return;
+    try {
+      const res = await apiRequest<{ user: any; workspaces: WorkspaceSummary[] }>(
+        `/api/workspaces/${nextWorkspaceId}/switch`,
+        { method: 'POST' }
+      );
+      setActiveWorkspaceId(res.user.workspaceId);
+      setUser(res.user);
+      setWorkspaces(res.workspaces || []);
+      setAgentsLoaded(false);
+      setOverview(null);
+      await loadAgents('');
+      handleSelectTab('overview');
+    } catch {
+      // Ignore switch errors
+    }
+  }
+
+  async function handleCreateWorkspace(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newWorkspaceName.trim() || creatingWorkspace) return;
+    setCreatingWorkspace(true);
+    try {
+      const res = await apiRequest<{ workspace: WorkspaceSummary }>('/api/workspaces', {
+        method: 'POST',
+        body: { name: newWorkspaceName.trim() },
+      });
+      setShowNewWorkspaceDialog(false);
+      setNewWorkspaceName('');
+      await handleSwitchWorkspace(res.workspace.id);
+    } finally {
+      setCreatingWorkspace(false);
+    }
+  }
+
   async function handleLogout() {
     await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+    if (cloudAuth.enabled) {
+      await cloudAuth.signOut().catch(() => undefined);
+    }
+    setActiveWorkspaceId(null);
     setAgents([]);
     setAgentsLoaded(false);
     setOverview(null);
+    setWorkspaces([]);
     setUser(null);
     window.location.href = '/login';
   }
@@ -634,6 +793,35 @@ export function App() {
     }
   }
 
+  if (inviteToken) {
+    return (
+      <InviteAcceptScreen
+        token={inviteToken}
+        appMode={appMode}
+        lang={lang}
+        onChangeLang={setLang}
+        t={t}
+        onAccepted={async (u, wsList) => {
+          setInviteToken(null);
+          setWorkspaces(wsList);
+          setAgentsLoaded(false);
+          setUser(u);
+          if (typeof window !== 'undefined') {
+            window.history.replaceState({}, '', '/overview');
+          }
+          setTabState('overview');
+          await loadAgents('').catch(() => undefined);
+        }}
+        onBackToLogin={() => {
+          setInviteToken(null);
+          if (typeof window !== 'undefined') {
+            window.history.replaceState({}, '', '/login');
+          }
+        }}
+      />
+    );
+  }
+
   if (checking) {
     return (
       <div className="min-h-screen flex items-center justify-center text-xs text-muted-foreground">
@@ -645,12 +833,21 @@ export function App() {
   if (!user) {
     return (
       <AuthScreen
+        appMode={appMode}
+        registrationOpen={registrationOpen}
+        clerkConfigured={clerkConfigured}
         lang={lang}
         onChangeLang={setLang}
         t={t}
         onAuthenticated={async (u) => {
           setAgentsLoaded(false);
           setUser(u);
+          if (u?.workspaceId) setActiveWorkspaceId(u.workspaceId);
+          const session = await fetchAuthSession(true).catch(() => null);
+          if (session) {
+            setRegistrationOpen(session.registrationOpen);
+            setWorkspaces(session.workspaces || []);
+          }
           await loadAgents().catch(() => undefined);
         }}
       />
@@ -688,51 +885,70 @@ export function App() {
     ? `<script src="${window.location.origin}/widget.js" data-agent="${activeAgent.id}"></script>`
     : '';
 
-  const renderContextNav = () => (
-    <nav aria-label={activeContext.label} className="flex-1 overflow-y-auto sidebar-scroll px-2.5 py-3">
-      <ul className="space-y-0.5">
-        {activeContext.items.map((item) => {
-          const Icon = item.icon;
-          const isActive = tab === item.id;
-          const isAccountItem = ACCOUNT_TABS.has(item.id);
-          const href =
-            !isAccountItem && activeAgentId
-              ? `/${item.id}?agent=${encodeURIComponent(activeAgentId)}`
-              : `/${item.id}`;
-          return (
-            <li key={item.id}>
-              <a
-                href={href}
-                onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
-                    return;
-                  }
-                  e.preventDefault();
-                  handleSelectTab(item.id);
-                }}
-                aria-current={isActive ? 'page' : undefined}
-                className={cn(
-                  'nav-item w-full px-2.5 py-2 rounded-lg text-[13px] flex items-center gap-2.5 transition text-left',
-                  isActive
-                    ? 'bg-accent text-accent-foreground font-semibold ring-1 ring-inset ring-border'
-                    : 'text-muted-foreground font-medium hover:bg-accent/60 hover:text-foreground'
-                )}
-              >
-                <Icon
-                  className={cn(
-                    'size-4 shrink-0',
-                    isActive ? 'text-foreground' : 'text-muted-foreground'
-                  )}
-                  aria-hidden="true"
-                />
-                <span className="truncate">{item.label}</span>
-              </a>
-            </li>
-          );
-        })}
-      </ul>
-    </nav>
-  );
+  const renderNavItem = (item: { id: string; label?: string; icon: any }) => {
+    const Icon = item.icon;
+    const isActive = tab === item.id;
+    const isAccountItem = ACCOUNT_TABS.has(item.id);
+    const href =
+      !isAccountItem && activeAgentId
+        ? `/${item.id}?agent=${encodeURIComponent(activeAgentId)}`
+        : `/${item.id}`;
+    return (
+      <li key={item.id}>
+        <a
+          href={href}
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+              return;
+            }
+            e.preventDefault();
+            handleSelectTab(item.id);
+          }}
+          aria-current={isActive ? 'page' : undefined}
+          className={cn(
+            'nav-item w-full px-2.5 py-2 rounded-lg text-[13px] flex items-center gap-2.5 transition text-left',
+            isActive
+              ? 'bg-accent text-accent-foreground font-semibold ring-1 ring-inset ring-border'
+              : 'text-muted-foreground font-medium hover:bg-accent/60 hover:text-foreground'
+          )}
+        >
+          <Icon
+            className={cn(
+              'size-4 shrink-0',
+              isActive ? 'text-foreground' : 'text-muted-foreground'
+            )}
+            aria-hidden="true"
+          />
+          <span className="truncate">{item.label}</span>
+        </a>
+      </li>
+    );
+  };
+
+  const renderContextNav = () => {
+    const groups = 'groups' in activeContext && Array.isArray((activeContext as any).groups)
+      ? ((activeContext as any).groups as Array<{ id: string; label: string; items: Array<{ id: string; label: string; icon: any }> }>)
+      : null;
+
+    return (
+      <nav aria-label={activeContext.label} className="flex-1 overflow-y-auto sidebar-scroll px-2.5 py-3">
+        {groups ? (
+          <div className="space-y-4">
+            {groups.map((group, idx) => (
+              <div key={group.id} className={cn(idx > 0 && 'pt-3 border-t border-sidebar-border/70')}>
+                <div className="px-2.5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+                  {group.label}
+                </div>
+                <ul className="space-y-0.5">{group.items.map(renderNavItem)}</ul>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <ul className="space-y-0.5">{activeContext.items.map(renderNavItem)}</ul>
+        )}
+      </nav>
+    );
+  };
 
   return (
     <div className="h-screen flex bg-background overflow-hidden">
@@ -768,9 +984,9 @@ export function App() {
               onClick={() => handleSelectTab('overview')}
               aria-label="Askmink"
               {...({ interestfor: 'rail-tip-brand' } as any)}
-              className="size-9 rounded-xl bg-primary text-primary-foreground flex items-center justify-center shadow-xs hover:opacity-90 transition cursor-pointer"
+              className="size-9 rounded-xl bg-white border border-border/60 flex items-center justify-center shadow-xs hover:opacity-90 transition cursor-pointer overflow-hidden"
             >
-              <Sparkles className="size-4" aria-hidden="true" />
+              <AskminkLogo className="size-8" />
             </button>
             <div id="rail-tip-brand" popover="hint" role="tooltip" className="rail-tooltip">
               Askmink
@@ -782,7 +998,7 @@ export function App() {
             >
               {primaryContexts.map((ctx) => {
                 const Icon = ctx.icon;
-                const isContextActive = activeContext.id === ctx.id;
+                const isContextActive = tab !== 'overview' && activeContext.id === ctx.id;
                 const tooltipId = `rail-tip-${ctx.id}`;
                 return (
                   <div key={ctx.id} className="flex justify-center w-full">
@@ -888,6 +1104,57 @@ export function App() {
                     <Check className="size-3.5 shrink-0" aria-hidden="true" />
                   )}
                 </DropdownMenuItem>
+
+                <DropdownMenuItem
+                  onSelect={() => handleSelectTab('account/team')}
+                  className={cn(
+                    tab === 'account/team' && 'bg-accent font-semibold text-accent-foreground'
+                  )}
+                >
+                  <UserPlus className="size-3.5" aria-hidden="true" />
+                  <span className="flex-1 truncate">{t.teamNavLabel || 'Team'}</span>
+                  {tab === 'account/team' && (
+                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                </DropdownMenuItem>
+
+                {(workspaces.length > 1 || appMode === 'cloud') && (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                      <Building2 className="size-3.5" aria-hidden="true" />
+                      <span className="flex-1 truncate">
+                        {user?.workspaceName || t.workspaceLabel || 'Workspace'}
+                      </span>
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="w-56">
+                      <DropdownMenuLabel className="text-[11px] text-muted-foreground">
+                        {t.switchWorkspace || 'Workspaces'}
+                      </DropdownMenuLabel>
+                      <DropdownMenuRadioGroup
+                        value={user?.workspaceId || ''}
+                        onValueChange={(value) => void handleSwitchWorkspace(value)}
+                      >
+                        {workspaces.map((ws) => (
+                          <DropdownMenuRadioItem key={ws.id} value={ws.id}>
+                            <span className="flex-1 truncate">{ws.name}</span>
+                            <span className="text-[10px] uppercase text-muted-foreground ml-2">
+                              {ws.role}
+                            </span>
+                          </DropdownMenuRadioItem>
+                        ))}
+                      </DropdownMenuRadioGroup>
+                      {appMode === 'cloud' && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem onSelect={() => setShowNewWorkspaceDialog(true)}>
+                            <Plus className="size-3.5" aria-hidden="true" />
+                            <span>{t.newWorkspace || 'New Workspace'}</span>
+                          </DropdownMenuItem>
+                        </>
+                      )}
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                )}
 
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger>
@@ -1126,6 +1393,8 @@ export function App() {
               t={t}
               onAccountUpdated={() => loadAgents(activeAgent?.id)}
             />
+          ) : tab === 'account/team' ? (
+            <TeamView currentUser={user} t={t} />
           ) : tab === 'account/profile' ? (
             <AccountProfileView
               t={t}
@@ -1169,6 +1438,10 @@ export function App() {
                   lang={lang}
                   t={t}
                   onAgentUpdated={() => loadAgents(activeAgent.id)}
+                  onDirtyChange={setHasUnsavedChanges}
+                  onRegisterSave={(fn) => {
+                    saveHandlerRef.current = fn;
+                  }}
                 />
               )}
               {tab === 'widget' && (
@@ -1177,6 +1450,10 @@ export function App() {
                   lang={lang}
                   t={t}
                   onAgentUpdated={() => loadAgents(activeAgent.id)}
+                  onDirtyChange={setHasUnsavedChanges}
+                  onRegisterSave={(fn) => {
+                    saveHandlerRef.current = fn;
+                  }}
                 />
               )}
               {tab === 'playground' && <PlaygroundView agent={activeAgent} lang={lang} t={t} />}
@@ -1193,6 +1470,83 @@ export function App() {
           </main>
         </div>
       </div>
+
+      {/* Unsaved changes confirmation dialog */}
+      <Dialog
+        open={Boolean(pendingTab)}
+        onOpenChange={(open) => {
+          if (!open) setPendingTab(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t.unsavedChanges || 'Alterações não salvas'}</DialogTitle>
+            <DialogDescription>
+              {t.unsavedChangesPrompt ||
+                'Você fez alterações nesta página que ainda não foram salvas. Deseja sair mesmo assim?'}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={confirmLeaveTab}
+              disabled={savingPendingTab}
+            >
+              {t.discardChanges || 'Descartar'}
+            </Button>
+            <Button type="button" onClick={saveAndLeaveTab} disabled={savingPendingTab}>
+              {savingPendingTab ? t.saving || 'Salvando...' : t.save || 'Salvar'}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* New Workspace Dialog (Cloud Mode) */}
+      <Dialog
+        open={showNewWorkspaceDialog}
+        onOpenChange={(open) => {
+          setShowNewWorkspaceDialog(open);
+          if (!open) setNewWorkspaceName('');
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t.newWorkspace || 'Create Workspace'}</DialogTitle>
+            <DialogDescription>
+              {t.newWorkspaceDesc ||
+                'Create a new isolated workspace (tenant) with its own agents, knowledge base, and team.'}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateWorkspace} className="space-y-4 pt-1">
+            <div className="space-y-1.5">
+              <Label htmlFor="new-workspace-name">{t.authWorkspaceName || 'Workspace Name'}</Label>
+              <Input
+                id="new-workspace-name"
+                value={newWorkspaceName}
+                onChange={(e) => setNewWorkspaceName(e.target.value)}
+                placeholder={t.authWorkspacePh || 'Acme Corp'}
+                required
+                minLength={2}
+                maxLength={100}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setShowNewWorkspaceDialog(false)}
+                disabled={creatingWorkspace}
+              >
+                {t.cancel || 'Cancel'}
+              </Button>
+              <Button type="submit" disabled={creatingWorkspace}>
+                {creatingWorkspace ? '...' : t.create || 'Create'}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* New Agent Essential Onboarding Modal */}
       <AgentOnboardingFlow

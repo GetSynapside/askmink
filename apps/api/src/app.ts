@@ -36,7 +36,7 @@ export async function createAskminkApp(config: AppConfig): Promise<AskminkAppCon
   const app = new Hono();
 
   // Global security headers
-  app.use('*', securityHeadersMiddleware());
+  app.use('*', securityHeadersMiddleware(config));
 
   // Strict CORS for Admin SPA (dev Vite server or configured origin, never wildcard *)
   // Widget API (/api/widget/*) enforces per-agent allowedDomains CORS in routes/index.ts.
@@ -47,7 +47,7 @@ export async function createAskminkApp(config: AppConfig): Promise<AskminkAppCon
     origin: (origin) => (origin && allowedAdminOrigins.has(origin) ? origin : ''),
     credentials: true,
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowHeaders: ['Content-Type', 'X-CSRF-Token', 'Authorization'],
+    allowHeaders: ['Content-Type', 'X-CSRF-Token', 'Authorization', 'X-Workspace-Id'],
   });
   app.use('/api/*', async (c, next) => {
     if (c.req.path.startsWith('/api/widget/')) {

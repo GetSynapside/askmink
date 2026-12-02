@@ -175,6 +175,7 @@ describe('Askmink MVP E2E Suite (Real PostgreSQL 18 + pgvector + pg-boss + Hono)
       port: 0,
       aiGatewayApiKey: undefined, // Deterministic mock for core E2E; live gateway tested separately below
       allowMockProvider: true,
+      allowMultiSignupInTest: true,
       pgbossSchema: 'pgboss_test',
     };
     ctx = await createAskminkApp(config);

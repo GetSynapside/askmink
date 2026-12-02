@@ -48,8 +48,8 @@ export const users = pgTable('users', {
   id: uuidv7Pk(),
   email: text('email').notNull().unique(),
   name: text('name').notNull(),
-  passwordHash: text('password_hash'), // null for Auth0 cloud users
-  authProvider: text('auth_provider').notNull().default('local'),
+  passwordHash: text('password_hash'), // null for Clerk cloud users
+  authProvider: text('auth_provider').notNull().default('local'), // 'local' | 'clerk'
   externalAuthId: text('external_auth_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -83,11 +83,29 @@ export const workspaceMembers = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    role: text('role').notNull().default('owner'),
+    role: text('role').notNull().default('owner'), // 'owner' | 'admin' | 'member'
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [uniqueIndex('workspace_members_ws_user_idx').on(t.workspaceId, t.userId)]
 );
+
+export const workspaceInvitations = pgTable('workspace_invitations', {
+  id: uuidv7Pk(),
+  workspaceId: uuid('workspace_id')
+    .notNull()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  tokenHash: text('token_hash').notNull().unique(),
+  email: text('email'), // optional email restriction (lowercase)
+  role: text('role').notNull().default('member'), // 'admin' | 'member'
+  invitedByUserId: uuid('invited_by_user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  usedByUserId: uuid('used_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
 
 export const sessions = pgTable('sessions', {
   id: uuidv7Pk(),

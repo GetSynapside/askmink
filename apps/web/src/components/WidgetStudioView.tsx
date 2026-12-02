@@ -38,6 +38,8 @@ interface WidgetStudioViewProps {
   lang: SupportedLanguage;
   t: Record<string, string>;
   onAgentUpdated: () => Promise<void> | void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onRegisterSave?: (fn: (() => Promise<boolean>) | null) => void;
 }
 
 type WidgetPosition = 'bottom-right' | 'bottom-left';
@@ -162,7 +164,14 @@ function readLocalPrefs(agentId: string, lang: SupportedLanguage): LocalWidgetPr
   };
 }
 
-export function WidgetStudioView({ agent, lang, t, onAgentUpdated }: WidgetStudioViewProps) {
+export function WidgetStudioView({
+  agent,
+  lang,
+  t,
+  onAgentUpdated,
+  onDirtyChange,
+  onRegisterSave,
+}: WidgetStudioViewProps) {
   const [name, setName] = useState<string>(agent.name || 'Askmink');
   const [welcomeMessage, setWelcomeMessage] = useState<string>(
     agent.welcomeMessage || 'Hi! How can I help you today?'
@@ -254,6 +263,11 @@ export function WidgetStudioView({ agent, lang, t, onAgentUpdated }: WidgetStudi
     showBranding !== (agent.showBranding !== false) ||
     JSON.stringify(starterPrompts) !== JSON.stringify(savedStarterPrompts);
 
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+    return () => onDirtyChange?.(false);
+  }, [isDirty, onDirtyChange]);
+
   const validHex = /^#[0-9a-fA-F]{6}$/.test(primaryColor) ? primaryColor : '#2563EB';
 
   const radiusTokens =
@@ -277,7 +291,7 @@ export function WidgetStudioView({ agent, lang, t, onAgentUpdated }: WidgetStudi
     .join(' ');
   const embedSnippet = `<script ${embedAttrs}></script>`;
 
-  async function handleSave() {
+  async function handleSave(): Promise<boolean> {
     setSaving(true);
     setNotice(null);
     const nextName = name.trim() || agent.name;
@@ -303,12 +317,19 @@ export function WidgetStudioView({ agent, lang, t, onAgentUpdated }: WidgetStudi
       }
       setNotice({ type: 'ok', text: t.savedSuccess || 'Saved.' });
       await Promise.resolve(onAgentUpdated()).catch(() => undefined);
+      return true;
     } catch (err) {
       setNotice({ type: 'err', text: (err as Error).message || t.saveError || 'Save failed.' });
+      return false;
     } finally {
       setSaving(false);
     }
   }
+
+  useEffect(() => {
+    onRegisterSave?.(handleSave);
+    return () => onRegisterSave?.(null);
+  });
 
   async function handleCopyEmbed() {
     try {

@@ -50,6 +50,44 @@ export const LoginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 
+export const WORKSPACE_ROLES = ['owner', 'admin', 'member'] as const;
+export type WorkspaceRole = (typeof WORKSPACE_ROLES)[number];
+
+export const INVITABLE_ROLES = ['admin', 'member'] as const;
+export type InvitableRole = (typeof INVITABLE_ROLES)[number];
+
+export const CreateInvitationSchema = z.object({
+  email: z
+    .union([z.literal(''), z.string().trim().email().max(255).toLowerCase()])
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
+  role: z.enum(INVITABLE_ROLES).default('member'),
+  expiresInDays: z.number().int().min(1).max(30).default(7),
+});
+
+export const PreviewInvitationSchema = z.object({
+  token: z.string().trim().min(16).max(256),
+});
+
+export const AcceptInvitationLocalSchema = z.object({
+  token: z.string().trim().min(16).max(256),
+  name: z.string().trim().min(2).max(100),
+  email: z.string().trim().email().max(255).toLowerCase(),
+  password: PasswordSchema,
+});
+
+export const AcceptInvitationCloudSchema = z.object({
+  token: z.string().trim().min(16).max(256),
+});
+
+export const UpdateMemberRoleSchema = z.object({
+  role: z.enum(INVITABLE_ROLES),
+});
+
+export const CreateWorkspaceSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+});
+
 export const DEFAULT_ALLOWED_DOMAINS = [
   'http://127.0.0.1:3000',
   'http://localhost:3000',

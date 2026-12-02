@@ -10,6 +10,7 @@ import {
   Cpu,
   Globe,
   LifeBuoy,
+  Lock,
   MessageSquare,
   Paintbrush,
   Settings,
@@ -138,49 +139,73 @@ export function OverviewView({
   const behaviorDone =
     behaviorEdited || (trimmedPrompt.length > 0 && !starterPrompts.has(trimmedPrompt));
 
+  const aiReady = aiStatus.gateway || aiStatus.keys > 0;
+
   const checklistItems = [
+    {
+      id: 'ai',
+      label: t.checkItemAi,
+      desc: t.checkItemAiDesc,
+      cta: t.checkItemAiCta,
+      priority: 'required' as const,
+      blocked: false,
+      done: aiReady,
+      onClick: () => onNavigate('account/byok'),
+    },
     {
       id: 'agent',
       label: t.checkItemAgent,
+      desc: t.checkItemAgentDesc,
       cta: t.checkItemAgentCta,
+      priority: 'recommended' as const,
+      blocked: false,
       done: behaviorDone,
       onClick: () => onNavigate('behavior'),
     },
     {
-      id: 'ai',
-      label: t.checkItemAi,
-      cta: t.checkItemAiCta,
-      done: aiStatus.gateway || aiStatus.keys > 0,
-      onClick: () => onNavigate('account/byok'),
-    },
-    {
-      id: 'knowledge',
-      label: t.checkItemKnowledge,
-      cta: t.checkItemKnowledgeCta,
-      done: knowledge.total > 0,
-      onClick: () => onNavigate('knowledge'),
-    },
-    {
-      id: 'widget',
-      label: t.checkItemWidget,
-      cta: t.checkItemWidgetCta,
-      done: widgetCustomized,
-      onClick: () => onNavigate('widget'),
-    },
-    {
       id: 'test',
       label: t.checkItemTest,
+      desc: t.checkItemTestDesc,
       cta: t.checkItemTestCta,
+      priority: 'required' as const,
+      blocked: !aiReady,
       done: usage.turns > 0 || kpis.conversations > 0,
       onClick: () => onNavigate('playground'),
     },
     {
       id: 'embed',
       label: t.checkItemEmbed,
+      desc: t.checkItemEmbedDesc,
       cta: t.checkItemEmbedCta,
+      priority: 'required' as const,
+      blocked: !aiReady,
       done: embedCopied,
       onClick: () => onOpenEmbed(),
     },
+    {
+      id: 'knowledge',
+      label: t.checkItemKnowledge,
+      desc: t.checkItemKnowledgeDesc,
+      cta: t.checkItemKnowledgeCta,
+      priority: 'optional' as const,
+      blocked: false,
+      done: knowledge.total > 0,
+      onClick: () => onNavigate('knowledge'),
+    },
+    {
+      id: 'widget',
+      label: t.checkItemWidget,
+      desc: t.checkItemWidgetDesc,
+      cta: t.checkItemWidgetCta,
+      priority: 'optional' as const,
+      blocked: false,
+      done: widgetCustomized,
+      onClick: () => onNavigate('widget'),
+    },
+  ];
+  const orderedChecklistItems = [
+    ...checklistItems.filter((item) => !item.done),
+    ...checklistItems.filter((item) => item.done),
   ];
   const checklistDoneCount = checklistItems.filter((i) => i.done).length;
   const checklistProgressPct = Math.round((checklistDoneCount / checklistItems.length) * 100);
@@ -199,7 +224,7 @@ export function OverviewView({
     <div className="flex flex-1 min-h-0 overflow-hidden">
       {/* Center Dashboard Column */}
       <div className="flex-1 overflow-y-auto sidebar-scroll">
-        <div className="max-w-5xl mx-auto p-5 lg:p-6 space-y-6">
+        <div className="max-w-6xl mx-auto p-5 lg:p-6 space-y-6">
           {/* Clean Agent Header */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="min-w-0">
@@ -236,84 +261,133 @@ export function OverviewView({
             </div>
           </div>
 
-          {/* Interactive Launch Checklist */}
-          {!checklistHidden && (
-            <Card className="p-5 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-semibold text-foreground">{t.checklistTitle}</h2>
-                    <Badge variant="secondary" className="tabular-nums">
-                      {checklistDoneCount}/{checklistItems.length} {t.checklistCompleted}
-                    </Badge>
+          <div
+            className={cn(
+              !checklistHidden &&
+                'grid grid-cols-1 lg:grid-cols-[minmax(270px,3fr)_minmax(0,7fr)] gap-5 items-start'
+            )}
+          >
+            {/* Left 30% Column: Vertical Priority Launch Checklist */}
+            {!checklistHidden && (
+              <Card className="p-4 space-y-3.5 lg:sticky lg:top-6">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="text-sm font-semibold text-foreground">{t.checklistTitle}</h2>
+                      <Badge variant="secondary" className="tabular-nums">
+                        {checklistDoneCount}/{checklistItems.length} {t.checklistCompleted}
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                      {checklistDoneCount === checklistItems.length
+                        ? t.checklistAllDone
+                        : t.checklistSubtitle}
+                    </p>
                   </div>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    {checklistDoneCount === checklistItems.length
-                      ? t.checklistAllDone
-                      : t.checklistSubtitle}
-                  </p>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => toggleChecklistHidden(true)}
+                    className="text-muted-foreground shrink-0"
+                  >
+                    {t.checklistDismiss}
+                  </Button>
                 </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => toggleChecklistHidden(true)}
-                  className="text-muted-foreground self-start sm:self-center"
-                >
-                  {t.checklistDismiss}
-                </Button>
-              </div>
 
-              <Progress value={checklistProgressPct} aria-label={t.checklistTitle} />
+                <Progress value={checklistProgressPct} aria-label={t.checklistTitle} />
 
-              <ul className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                {checklistItems.map((item) => (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      onClick={item.onClick}
-                      className={cn(
-                        'w-full px-3 py-2.5 rounded-lg border text-left flex items-center justify-between gap-2.5 transition cursor-pointer',
-                        item.done
-                          ? 'bg-muted/40 border-border/70 hover:border-border'
-                          : 'bg-card border-border hover:border-primary'
-                      )}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <span
+                <ol className="space-y-1.5">
+                  {orderedChecklistItems.map((item, idx) => {
+                    const descId = `check-desc-${item.id}`;
+                    const showSubtext = !item.done && (item.blocked || item.priority === 'optional');
+
+                    return (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          aria-disabled={item.blocked || undefined}
+                          aria-describedby={showSubtext ? descId : undefined}
+                          onClick={() => {
+                            if (!item.blocked) item.onClick();
+                          }}
                           className={cn(
-                            'size-5 rounded-full flex items-center justify-center shrink-0',
+                            'w-full px-3 py-2.5 rounded-lg border text-left flex items-center justify-between gap-2.5 transition',
                             item.done
-                              ? 'bg-emerald-500 text-white'
-                              : 'border-2 border-border bg-background'
-                          )}
-                          aria-hidden="true"
-                        >
-                          {item.done && <Check className="size-3" />}
-                        </span>
-                        <span
-                          className={cn(
-                            'text-xs whitespace-normal leading-snug text-left',
-                            item.done
-                              ? 'text-muted-foreground line-through'
-                              : 'text-foreground font-medium'
+                              ? 'bg-muted/40 border-border/70 hover:border-border cursor-pointer'
+                              : item.blocked
+                                ? 'bg-muted/25 border-dashed border-border/80 opacity-70 cursor-not-allowed'
+                                : 'bg-card border-border hover:border-primary cursor-pointer'
                           )}
                         >
-                          {item.label}
-                        </span>
-                      </span>
-                      <span className="text-[11px] font-medium text-blue-600 shrink-0">
-                        {item.cta}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </Card>
-          )}
+                          <span className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <span
+                              className={cn(
+                                'size-5 rounded-full flex items-center justify-center shrink-0 text-[11px] font-semibold tabular-nums',
+                                item.done
+                                  ? 'bg-emerald-500 text-white'
+                                  : item.blocked
+                                    ? 'bg-muted text-muted-foreground border border-border'
+                                    : 'border border-primary/40 bg-primary/5 text-primary'
+                              )}
+                              aria-hidden="true"
+                            >
+                              {item.done ? (
+                                <Check className="size-3" />
+                              ) : item.blocked ? (
+                                <Lock className="size-2.5" />
+                              ) : (
+                                idx + 1
+                              )}
+                            </span>
 
-          {/* 4-Column Operational KPI Grid */}
-          <section aria-label="KPIs" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                            <span className="min-w-0 flex-1">
+                              <span
+                                className={cn(
+                                  'block text-xs leading-snug',
+                                  item.done
+                                    ? 'text-muted-foreground line-through'
+                                    : item.blocked
+                                      ? 'text-muted-foreground font-medium'
+                                      : 'text-foreground font-medium'
+                                )}
+                              >
+                                {item.label}
+                              </span>
+                              {showSubtext && (
+                                <span
+                                  id={descId}
+                                  className="block text-[11px] text-muted-foreground mt-0.5"
+                                >
+                                  {item.blocked ? t.checkItemBlockedByAi : t.checklistBadgeOptional}
+                                </span>
+                              )}
+                            </span>
+                          </span>
+
+                          {!item.done && !item.blocked && (
+                            <span className="text-[11px] font-medium text-blue-600 shrink-0">
+                              {item.cta}
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </Card>
+            )}
+
+            {/* Right 70% Column (or Full Width when checklist hidden) */}
+            <div className="min-w-0 space-y-6">
+              {/* 4-Column Operational KPI Grid */}
+              <section
+                aria-label="KPIs"
+                className={cn(
+                  'grid grid-cols-1 sm:grid-cols-2 gap-3.5',
+                  checklistHidden ? 'lg:grid-cols-4' : '2xl:grid-cols-4'
+                )}
+              >
             {[
               {
                 id: 'inbox',
@@ -617,6 +691,8 @@ export function OverviewView({
               </ul>
             )}
           </Card>
+            </div>
+          </div>
         </div>
       </div>
 

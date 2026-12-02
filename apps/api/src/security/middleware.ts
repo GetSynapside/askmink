@@ -1,11 +1,32 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie } from 'hono/cookie';
 import crypto from 'node:crypto';
+import type { AppConfig } from '../config.js';
 
 export const CSRF_COOKIE_NAME = 'askmink_csrf';
 export const CSRF_HEADER_NAME = 'x-csrf-token';
 
-export function securityHeadersMiddleware(): MiddlewareHandler {
+function buildAdminCsp(config?: AppConfig): string {
+  if (config?.appMode === 'cloud' && config.clerk?.frontendApi) {
+    const clerkOrigin = `https://${config.clerk.frontendApi}`;
+    return [
+      "default-src 'self'",
+      `script-src 'self' ${clerkOrigin} https://challenges.cloudflare.com`,
+      "style-src 'self' 'unsafe-inline'",
+      `img-src 'self' data: https: https://img.clerk.com ${clerkOrigin}`,
+      `connect-src 'self' ${clerkOrigin} https://clerk-telemetry.com`,
+      `frame-src 'self' ${clerkOrigin} https://challenges.cloudflare.com`,
+      "worker-src 'self' blob:",
+      "frame-ancestors 'none'",
+      "object-src 'none'",
+      "base-uri 'self'",
+    ].join('; ') + ';';
+  }
+  return "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self';";
+}
+
+export function securityHeadersMiddleware(config?: AppConfig): MiddlewareHandler {
+  const csp = buildAdminCsp(config);
   return async (c, next) => {
     await next();
     c.header('X-Content-Type-Options', 'nosniff');
@@ -15,10 +36,7 @@ export function securityHeadersMiddleware(): MiddlewareHandler {
     // Widget static bundle may be embedded from authorized domains; admin panel denies framing
     if (!c.req.path.startsWith('/widget') && !c.req.path.startsWith('/api/widget')) {
       c.header('X-Frame-Options', 'DENY');
-      c.header(
-        'Content-Security-Policy',
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self';"
-      );
+      c.header('Content-Security-Policy', csp);
     }
     if (c.req.path.startsWith('/api/')) {
       c.header('Cache-Control', 'no-store');

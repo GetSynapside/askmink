@@ -50,6 +50,8 @@ interface BehaviorViewProps {
   lang: SupportedLanguage;
   t: Record<string, string>;
   onAgentUpdated: () => Promise<void> | void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onRegisterSave?: (fn: (() => Promise<boolean>) | null) => void;
 }
 
 const AUTO_NEXT_SENTINEL = '__auto__';
@@ -69,6 +71,8 @@ export function BehaviorView({
   lang,
   t,
   onAgentUpdated,
+  onDirtyChange,
+  onRegisterSave,
 }: BehaviorViewProps) {
   const [name, setName] = useState<string>(agent.name || '');
   const [promptRules, setPromptRules] = useState<PromptRulesConfig>(() =>
@@ -85,6 +89,24 @@ export function BehaviorView({
   const [templatePickerValue, setTemplatePickerValue] = useState('');
 
   const templates = useMemo(() => getAgentTemplates(lang), [lang]);
+
+  const savedPromptRulesJson = useMemo(
+    () => JSON.stringify(parsePromptRules(agent.systemPrompt || '')),
+    [agent.systemPrompt]
+  );
+  const savedWorkflowJson = useMemo(
+    () => JSON.stringify(loadAgentWorkflow(agent.id, agent.systemPrompt || '')),
+    [agent.id, agent.systemPrompt]
+  );
+  const isDirty =
+    name !== (agent.name || '') ||
+    JSON.stringify(promptRules) !== savedPromptRulesJson ||
+    JSON.stringify(workflow) !== savedWorkflowJson;
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+    return () => onDirtyChange?.(false);
+  }, [isDirty, onDirtyChange]);
 
   // Sync when switching active agent
   useEffect(() => {
@@ -308,7 +330,7 @@ export function BehaviorView({
     setSelectedNodeId(cloned[0]?.id || '');
   }
 
-  async function handleSave() {
+  async function handleSave(): Promise<boolean> {
     if (compiledPrompt.length > 8000) {
       setNotice({
         type: 'err',
@@ -316,7 +338,7 @@ export function BehaviorView({
           ? `${t.behaviorPromptTooLong} (${compiledPrompt.length}/8000)`
           : `Prompt exceeds 8000 characters (${compiledPrompt.length}). Shorten step explanations or base instructions.`,
       });
-      return;
+      return false;
     }
     setSaving(true);
     setNotice(null);
@@ -336,12 +358,19 @@ export function BehaviorView({
       }
       setNotice({ type: 'ok', text: t.behaviorSaved || 'Saved.' });
       await Promise.resolve(onAgentUpdated()).catch(() => undefined);
+      return true;
     } catch (err) {
       setNotice({ type: 'err', text: (err as Error).message });
+      return false;
     } finally {
       setSaving(false);
     }
   }
+
+  useEffect(() => {
+    onRegisterSave?.(handleSave);
+    return () => onRegisterSave?.(null);
+  });
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden">

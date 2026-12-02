@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import type { Pool } from 'pg';
 import type { AskminkDb } from '@askmink/db';
 import {
@@ -22,14 +22,19 @@ import {
   tools,
   usageEvents,
   users,
+  workspaceInvitations,
+  workspaceMembers,
   workspaces,
 } from '@askmink/db';
 import {
+  AcceptInvitationCloudSchema,
+  AcceptInvitationLocalSchema,
   AvailabilityBlockSchema,
   AvailabilityRuleSchema,
   ChangePasswordSchema,
   CreateAgentSchema,
   CreateBookingSchema,
+  CreateInvitationSchema,
   CreateKnowledgeTextSchema,
   CreateKnowledgeUrlSchema,
   CreateLeadSchema,
@@ -39,9 +44,11 @@ import {
   CreateTicketSchema,
   CreateToolSchema,
   CreateWebhookSchema,
+  CreateWorkspaceSchema,
   DEFAULT_SYSTEM_PROMPTS_BY_LANG,
   DEFAULT_WELCOME_BY_LANG,
   LoginSchema,
+  PreviewInvitationSchema,
   SignupSchema,
   TestToolSchema,
   UpdateAccountAiSettingsSchema,
@@ -49,17 +56,24 @@ import {
   UpdateAccountSettingsSchema,
   UpdateAgentSchema,
   UpdateKnowledgeSourceSchema,
+  UpdateMemberRoleSchema,
   UpdateProductSchema,
   UpdateTicketSchema,
   UpdateToolSchema,
   WidgetChatRequestSchema,
 } from '@askmink/shared';
 import type { AppConfig } from '../config.js';
-import type { AuthService, AuthUser } from '../auth/index.js';
+import {
+  AuthConflictError,
+  RegistrationClosedError,
+  type AuthService,
+  type AuthUser,
+} from '../auth/index.js';
 import {
   CryptoService,
   generateRandomToken,
   hashPassword,
+  sha256Hex,
   verifyPassword,
 } from '../crypto/encryption.js';
 import type { StorageAdapter } from '../storage/index.js';
@@ -178,12 +192,31 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
   // =========================================================================
   const authRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 30 });
 
+  function maskEmailAddress(email: string): string {
+    const atIndex = email.indexOf('@');
+    if (atIndex <= 0) return email;
+    const local = email.slice(0, atIndex);
+    const domain = email.slice(atIndex + 1);
+    const visible = local.length <= 2 ? local[0] : local.slice(0, 2);
+    return `${visible}***@${domain}`;
+  }
+
+  function resolveInviteBaseUrl(reqOrigin?: string, reqHost?: string): string {
+    if (reqOrigin && isSameAppOrDevOrigin(reqOrigin, reqHost, config)) {
+      return reqOrigin.replace(/\/$/, '');
+    }
+    return config.appUrl.replace(/\/$/, '');
+  }
+
   app.get('/api/auth/csrf', (c) => {
     const csrfToken = auth.issueCsrfCookie(c);
     return c.json({ csrfToken });
   });
 
   app.post('/api/auth/signup', authRateLimit, async (c) => {
+    if (config.appMode === 'cloud') {
+      return c.json({ error: 'Local password authentication is disabled in cloud mode' }, 403);
+    }
     const parsed = SignupSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
       return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
@@ -193,11 +226,20 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       auth.setSessionCookie(c, sessionToken);
       return c.json({ user }, 201);
     } catch (err) {
+      if (err instanceof RegistrationClosedError) {
+        return c.json({ error: err.message, code: 'REGISTRATION_CLOSED' }, 403);
+      }
+      if (err instanceof AuthConflictError) {
+        return c.json({ error: err.message }, 409);
+      }
       return c.json({ error: (err as Error).message }, 409);
     }
   });
 
   app.post('/api/auth/login', authRateLimit, async (c) => {
+    if (config.appMode === 'cloud') {
+      return c.json({ error: 'Local password authentication is disabled in cloud mode' }, 403);
+    }
     const parsed = LoginSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
       return c.json({ error: 'Invalid credentials' }, 400);
@@ -223,16 +265,281 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
   app.get('/api/auth/me', async (c) => {
     const user = await auth.resolveRequestUser(c);
     if (!user) return c.json({ user: null }, 401);
-    return c.json({ user, mode: config.appMode });
+    const userWorkspaces = await auth.listUserWorkspaces(user.userId);
+    return c.json({ user, workspaces: userWorkspaces, mode: config.appMode });
   });
 
   app.get('/api/auth/session', async (c) => {
-    const user = await auth.resolveRequestUser(c);
+    const [user, registrationOpen] = await Promise.all([
+      auth.resolveRequestUser(c),
+      auth.isRegistrationOpen(),
+    ]);
+    const userWorkspaces = user ? await auth.listUserWorkspaces(user.userId) : [];
     return c.json({
       authenticated: Boolean(user),
       user: user ?? null,
+      workspaces: userWorkspaces,
       mode: config.appMode,
+      registrationOpen,
+      clerkPublishableKey:
+        config.appMode === 'cloud' ? config.clerk?.publishableKey || null : null,
     });
+  });
+
+  // =========================================================================
+  // One-Time Invitation Redemption Routes (Cloud & Self-Hosted)
+  // =========================================================================
+  app.post('/api/invitations/preview', authRateLimit, async (c) => {
+    const parsed = PreviewInvitationSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ valid: false, reason: 'invalid', mode: config.appMode }, 400);
+    }
+
+    const tokenHash = sha256Hex(parsed.data.token);
+    const invite = await db.query.workspaceInvitations.findFirst({
+      where: eq(workspaceInvitations.tokenHash, tokenHash),
+    });
+
+    if (!invite) {
+      return c.json({ valid: false, reason: 'not_found', mode: config.appMode });
+    }
+    if (invite.revokedAt) {
+      return c.json({ valid: false, reason: 'revoked', mode: config.appMode });
+    }
+    if (invite.usedAt) {
+      return c.json({ valid: false, reason: 'used', mode: config.appMode });
+    }
+    if (invite.expiresAt <= new Date()) {
+      return c.json({ valid: false, reason: 'expired', mode: config.appMode });
+    }
+
+    const workspace = await db.query.workspaces.findFirst({
+      where: eq(workspaces.id, invite.workspaceId),
+    });
+    if (!workspace) {
+      return c.json({ valid: false, reason: 'not_found', mode: config.appMode });
+    }
+
+    return c.json({
+      valid: true,
+      workspaceName: workspace.name,
+      role: invite.role,
+      emailRestricted: Boolean(invite.email),
+      email: invite.email ?? null,
+      maskedEmail: invite.email ? maskEmailAddress(invite.email) : null,
+      expiresAt: invite.expiresAt,
+      mode: config.appMode,
+      clerkPublishableKey:
+        config.appMode === 'cloud' ? config.clerk?.publishableKey || null : null,
+    });
+  });
+
+  app.post('/api/invitations/accept', authRateLimit, async (c) => {
+    const rawBody = await c.req.json().catch(() => null);
+
+    // Cloud Mode: authenticated Clerk user redeems one-time invite
+    if (config.appMode === 'cloud') {
+      const parsed = AcceptInvitationCloudSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+      }
+      const identity = await auth.verifyClerkRequest(c);
+      if (!identity) {
+        return c.json({ error: 'Please sign in with Clerk to accept this invitation' }, 401);
+      }
+
+      const tokenHash = sha256Hex(parsed.data.token);
+      let user: typeof users.$inferSelect;
+      try {
+        user = await auth.ensureCloudUser(identity, { autoProvisionWorkspace: false });
+      } catch (err) {
+        return c.json({ error: (err as Error).message }, 409);
+      }
+
+      try {
+        const result = await db.transaction(async (tx) => {
+          const invite = await tx.query.workspaceInvitations.findFirst({
+            where: eq(workspaceInvitations.tokenHash, tokenHash),
+          });
+          if (!invite || invite.revokedAt) {
+            return { status: 404 as const, error: 'Invitation is invalid or has been revoked' };
+          }
+          if (invite.usedAt) {
+            return { status: 410 as const, error: 'This invitation link has already been used' };
+          }
+          if (invite.expiresAt <= new Date()) {
+            return { status: 410 as const, error: 'This invitation link has expired' };
+          }
+          if (invite.email && invite.email.toLowerCase() !== user.email.toLowerCase()) {
+            return {
+              status: 403 as const,
+              error: 'This invitation is restricted to a different email address',
+            };
+          }
+
+          const existingMember = await tx.query.workspaceMembers.findFirst({
+            where: and(
+              eq(workspaceMembers.workspaceId, invite.workspaceId),
+              eq(workspaceMembers.userId, user.id)
+            ),
+          });
+          if (existingMember) {
+            return { status: 409 as const, error: 'You are already a member of this workspace' };
+          }
+
+          // Atomic single-use consumption
+          const [consumed] = await tx
+            .update(workspaceInvitations)
+            .set({ usedAt: new Date(), usedByUserId: user.id })
+            .where(
+              and(
+                eq(workspaceInvitations.id, invite.id),
+                isNull(workspaceInvitations.usedAt),
+                isNull(workspaceInvitations.revokedAt),
+                gt(workspaceInvitations.expiresAt, new Date())
+              )
+            )
+            .returning();
+          if (!consumed) {
+            return { status: 410 as const, error: 'This invitation link has already been used' };
+          }
+
+          await tx.insert(workspaceMembers).values({
+            workspaceId: consumed.workspaceId,
+            userId: user.id,
+            role: consumed.role,
+          });
+
+          const workspace = await tx.query.workspaces.findFirst({
+            where: eq(workspaces.id, consumed.workspaceId),
+          });
+
+          return {
+            status: 200 as const,
+            user: {
+              userId: user.id,
+              email: user.email,
+              name: user.name,
+              workspaceId: consumed.workspaceId,
+              workspaceName: workspace?.name ?? 'Workspace',
+              role: consumed.role,
+              authProvider: user.authProvider,
+            },
+          };
+        });
+
+        if (result.status !== 200) {
+          return c.json({ error: result.error }, result.status);
+        }
+
+        const userWorkspaces = await auth.listUserWorkspaces(user.id);
+        return c.json({ user: result.user, workspaces: userWorkspaces });
+      } catch (err) {
+        return c.json({ error: (err as Error).message }, 400);
+      }
+    }
+
+    // Self-Hosted Mode: invited user creates a local account (or joins if already signed in)
+    const parsed = AcceptInvitationLocalSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+    }
+
+    const tokenHash = sha256Hex(parsed.data.token);
+    const emailLower = parsed.data.email.toLowerCase();
+    const passwordHash = await hashPassword(parsed.data.password);
+
+    const result = await db.transaction(async (tx) => {
+      const invite = await tx.query.workspaceInvitations.findFirst({
+        where: eq(workspaceInvitations.tokenHash, tokenHash),
+      });
+      if (!invite || invite.revokedAt) {
+        return { status: 404 as const, error: 'Invitation is invalid or has been revoked' };
+      }
+      if (invite.usedAt) {
+        return { status: 410 as const, error: 'This invitation link has already been used' };
+      }
+      if (invite.expiresAt <= new Date()) {
+        return { status: 410 as const, error: 'This invitation link has expired' };
+      }
+      if (invite.email && invite.email.toLowerCase() !== emailLower) {
+        return {
+          status: 403 as const,
+          error: 'This invitation is restricted to a different email address',
+        };
+      }
+
+      const existingUser = await tx.query.users.findFirst({
+        where: eq(users.email, emailLower),
+      });
+      if (existingUser) {
+        return { status: 409 as const, error: 'An account with this email already exists' };
+      }
+
+      // Atomic single-use consumption before inserting user
+      const [consumed] = await tx
+        .update(workspaceInvitations)
+        .set({ usedAt: new Date() })
+        .where(
+          and(
+            eq(workspaceInvitations.id, invite.id),
+            isNull(workspaceInvitations.usedAt),
+            isNull(workspaceInvitations.revokedAt),
+            gt(workspaceInvitations.expiresAt, new Date())
+          )
+        )
+        .returning();
+      if (!consumed) {
+        return { status: 410 as const, error: 'This invitation link has already been used' };
+      }
+
+      const [createdUser] = await tx
+        .insert(users)
+        .values({
+          name: parsed.data.name,
+          email: emailLower,
+          passwordHash,
+          authProvider: 'local',
+        })
+        .returning();
+
+      await tx
+        .update(workspaceInvitations)
+        .set({ usedByUserId: createdUser!.id })
+        .where(eq(workspaceInvitations.id, consumed.id));
+
+      await tx.insert(workspaceMembers).values({
+        workspaceId: consumed.workspaceId,
+        userId: createdUser!.id,
+        role: consumed.role,
+      });
+
+      const workspace = await tx.query.workspaces.findFirst({
+        where: eq(workspaces.id, consumed.workspaceId),
+      });
+
+      return {
+        status: 201 as const,
+        user: {
+          userId: createdUser!.id,
+          email: createdUser!.email,
+          name: createdUser!.name,
+          workspaceId: consumed.workspaceId,
+          workspaceName: workspace?.name ?? 'Workspace',
+          role: consumed.role,
+          authProvider: 'local',
+        },
+      };
+    });
+
+    if (result.status !== 201) {
+      return c.json({ error: result.error }, result.status);
+    }
+
+    const sessionToken = await auth.createSession(result.user.userId, result.user.workspaceId);
+    auth.setSessionCookie(c, sessionToken);
+    const userWorkspaces = await auth.listUserWorkspaces(result.user.userId);
+    return c.json({ user: result.user, workspaces: userWorkspaces }, 201);
   });
 
   // =========================================================================
@@ -241,6 +548,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
   const admin = new Hono<{ Variables: { authUser: AuthUser } }>();
   const adminRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 240 });
   const requireAdminAuth = auth.requireAuth();
+  const requireAdminOrOwner = auth.requireRole('owner', 'admin');
+  const requireOwner = auth.requireRole('owner');
   admin.use('*', async (c, next) => {
     if (c.req.path.startsWith('/api/widget/')) return next();
     return adminRateLimit(c, next);
@@ -248,6 +557,264 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
   admin.use('*', async (c, next) => {
     if (c.req.path.startsWith('/api/widget/')) return next();
     return requireAdminAuth(c, next);
+  });
+
+  // --- Workspaces & Team Management ---
+  admin.get('/workspaces', async (c) => {
+    const { userId, workspaceId } = c.get('authUser');
+    const items = await auth.listUserWorkspaces(userId);
+    return c.json({ items, activeWorkspaceId: workspaceId });
+  });
+
+  admin.post('/workspaces', async (c) => {
+    if (config.appMode !== 'cloud') {
+      return c.json({ error: 'Creating additional workspaces is only available in cloud mode' }, 403);
+    }
+    const { userId } = c.get('authUser');
+    const parsed = CreateWorkspaceSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+    }
+
+    const created = await db.transaction(async (tx) => {
+      const [ws] = await tx
+        .insert(workspaces)
+        .values({
+          name: parsed.data.name,
+          ownerId: userId,
+        })
+        .returning();
+      await tx.insert(workspaceMembers).values({
+        workspaceId: ws!.id,
+        userId,
+        role: 'owner',
+      });
+      return ws!;
+    });
+
+    return c.json({
+      workspace: {
+        id: created.id,
+        name: created.name,
+        role: 'owner',
+        isOwner: true,
+        memberCount: 1,
+        agentCount: 0,
+        createdAt: created.createdAt,
+      },
+    }, 201);
+  });
+
+  admin.post('/workspaces/:workspaceId/switch', async (c) => {
+    const { userId } = c.get('authUser');
+    const targetWorkspaceId = c.req.param('workspaceId');
+    if (!isUuid(targetWorkspaceId)) {
+      return c.json({ error: 'Invalid workspace ID' }, 400);
+    }
+    const nextUser = await auth.switchSessionWorkspace(c, userId, targetWorkspaceId);
+    if (!nextUser) {
+      return c.json({ error: 'Workspace not found or access denied' }, 403);
+    }
+    const userWorkspaces = await auth.listUserWorkspaces(userId);
+    return c.json({ user: nextUser, workspaces: userWorkspaces });
+  });
+
+  admin.get('/team/members', async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const rows = await db
+      .select({
+        membershipId: workspaceMembers.id,
+        userId: users.id,
+        name: users.name,
+        email: users.email,
+        role: workspaceMembers.role,
+        authProvider: users.authProvider,
+        joinedAt: workspaceMembers.createdAt,
+      })
+      .from(workspaceMembers)
+      .innerJoin(users, eq(workspaceMembers.userId, users.id))
+      .where(eq(workspaceMembers.workspaceId, workspaceId))
+      .orderBy(asc(workspaceMembers.createdAt));
+
+    return c.json({
+      items: rows.map((r) => ({
+        ...r,
+        maskedEmail: maskEmailAddress(r.email),
+      })),
+    });
+  });
+
+  admin.patch('/team/members/:userId/role', requireOwner, async (c) => {
+    const { workspaceId, userId: actorId } = c.get('authUser');
+    const targetUserId = c.req.param('userId');
+    if (!isUuid(targetUserId)) {
+      return c.json({ error: 'Invalid user ID' }, 400);
+    }
+    if (targetUserId === actorId) {
+      return c.json({ error: 'Owner cannot change their own role' }, 400);
+    }
+
+    const parsed = UpdateMemberRoleSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+    }
+
+    const target = await db.query.workspaceMembers.findFirst({
+      where: and(
+        eq(workspaceMembers.workspaceId, workspaceId),
+        eq(workspaceMembers.userId, targetUserId)
+      ),
+    });
+    if (!target) {
+      return c.json({ error: 'Member not found' }, 404);
+    }
+    if (target.role === 'owner') {
+      return c.json({ error: 'Cannot change the workspace owner role' }, 403);
+    }
+
+    const [updated] = await db
+      .update(workspaceMembers)
+      .set({ role: parsed.data.role })
+      .where(eq(workspaceMembers.id, target.id))
+      .returning();
+
+    return c.json({ member: { userId: targetUserId, role: updated!.role } });
+  });
+
+  admin.delete('/team/members/:userId', requireAdminOrOwner, async (c) => {
+    const { workspaceId, userId: actorId, role: actorRole } = c.get('authUser');
+    const targetUserId = c.req.param('userId');
+    if (!isUuid(targetUserId)) {
+      return c.json({ error: 'Invalid user ID' }, 400);
+    }
+    if (targetUserId === actorId) {
+      return c.json({ error: 'You cannot remove yourself from the workspace' }, 400);
+    }
+
+    const target = await db.query.workspaceMembers.findFirst({
+      where: and(
+        eq(workspaceMembers.workspaceId, workspaceId),
+        eq(workspaceMembers.userId, targetUserId)
+      ),
+    });
+    if (!target) {
+      return c.json({ error: 'Member not found' }, 404);
+    }
+    if (target.role === 'owner') {
+      return c.json({ error: 'Cannot remove the workspace owner' }, 403);
+    }
+    if (actorRole === 'admin' && target.role === 'admin') {
+      return c.json({ error: 'Only the workspace owner can remove an admin' }, 403);
+    }
+
+    await db.delete(workspaceMembers).where(eq(workspaceMembers.id, target.id));
+    // Immediately invalidate all active sessions for the removed member in this workspace
+    await auth.invalidateUserWorkspaceSessions(targetUserId, workspaceId);
+
+    return c.json({ ok: true, userId: targetUserId });
+  });
+
+  admin.get('/team/invitations', requireAdminOrOwner, async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const rows = await db.query.workspaceInvitations.findMany({
+      where: eq(workspaceInvitations.workspaceId, workspaceId),
+      orderBy: [desc(workspaceInvitations.createdAt)],
+    });
+    const now = new Date();
+    return c.json({
+      items: rows.map((inv) => {
+        const status = inv.revokedAt
+          ? 'revoked'
+          : inv.usedAt
+            ? 'used'
+            : inv.expiresAt <= now
+              ? 'expired'
+              : 'pending';
+        // NEVER return tokenHash
+        return {
+          id: inv.id,
+          email: inv.email ? maskEmailAddress(inv.email) : null,
+          role: inv.role,
+          status,
+          expiresAt: inv.expiresAt,
+          usedAt: inv.usedAt,
+          revokedAt: inv.revokedAt,
+          createdAt: inv.createdAt,
+        };
+      }),
+    });
+  });
+
+  admin.post('/team/invitations', requireAdminOrOwner, async (c) => {
+    const { workspaceId, userId, role: actorRole } = c.get('authUser');
+    const parsed = CreateInvitationSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+    }
+    if (parsed.data.role === 'admin' && actorRole !== 'owner') {
+      return c.json({ error: 'Only the workspace owner can invite admins' }, 403);
+    }
+
+    const rawToken = generateRandomToken(32);
+    const tokenHash = sha256Hex(rawToken);
+    const expiresAt = new Date(Date.now() + parsed.data.expiresInDays * 24 * 60 * 60 * 1000);
+
+    const [created] = await db
+      .insert(workspaceInvitations)
+      .values({
+        workspaceId,
+        tokenHash,
+        email: parsed.data.email ?? null,
+        role: parsed.data.role,
+        invitedByUserId: userId,
+        expiresAt,
+      })
+      .returning();
+
+    const baseUrl = resolveInviteBaseUrl(c.req.header('origin'), c.req.header('host'));
+    const inviteUrl = `${baseUrl}/invite/${rawToken}`;
+
+    return c.json(
+      {
+        invitation: {
+          id: created!.id,
+          email: created!.email ? maskEmailAddress(created!.email) : null,
+          role: created!.role,
+          status: 'pending',
+          expiresAt: created!.expiresAt,
+          createdAt: created!.createdAt,
+        },
+        inviteUrl,
+        token: rawToken,
+      },
+      201
+    );
+  });
+
+  admin.delete('/team/invitations/:invitationId', requireAdminOrOwner, async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const invitationId = c.req.param('invitationId');
+    if (!isUuid(invitationId)) {
+      return c.json({ error: 'Invalid invitation ID' }, 400);
+    }
+
+    const [revoked] = await db
+      .update(workspaceInvitations)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(
+          eq(workspaceInvitations.id, invitationId),
+          eq(workspaceInvitations.workspaceId, workspaceId),
+          isNull(workspaceInvitations.usedAt),
+          isNull(workspaceInvitations.revokedAt)
+        )
+      )
+      .returning({ id: workspaceInvitations.id });
+
+    if (!revoked) {
+      return c.json({ error: 'Pending invitation not found' }, 404);
+    }
+    return c.json({ ok: true, id: revoked.id });
   });
 
   // --- Global Account AI Settings & Provider Keys (BYOK) ---
@@ -406,7 +973,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     });
   });
 
-  admin.patch('/account/ai-settings', async (c) => {
+  admin.patch('/account/ai-settings', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
     const parsed = UpdateAccountAiSettingsSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
@@ -534,7 +1101,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     });
   });
 
-  admin.patch('/account/settings', async (c) => {
+  admin.patch('/account/settings', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
     const parsed = UpdateAccountSettingsSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
@@ -579,7 +1146,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     });
   });
 
-  admin.post('/provider-keys', async (c) => {
+  admin.post('/provider-keys', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
     const parsed = CreateProviderKeySchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
@@ -636,7 +1203,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({ item: sanitizeProviderKey(created!) }, 201);
   });
 
-  admin.delete('/provider-keys/:id', async (c) => {
+  admin.delete('/provider-keys/:id', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
     await db
       .delete(providerKeys)
@@ -766,7 +1333,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     });
   });
 
-  admin.delete('/agents/:agentId', async (c) => {
+  admin.delete('/agents/:agentId', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
     const [deleted] = await db
@@ -777,7 +1344,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({ ok: true, id: deleted.id });
   });
 
-  admin.post('/agents/:agentId/rotate-jwt-secret', async (c) => {
+  admin.post('/agents/:agentId/rotate-jwt-secret', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
     const newSecret = generateRandomToken(32);

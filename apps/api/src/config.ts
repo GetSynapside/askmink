@@ -27,6 +27,21 @@ function resolveSecret(envName: string, minHexLen = 64): string {
   return crypto.randomBytes(32).toString('hex');
 }
 
+export function extractClerkFrontendApi(publishableKey?: string): string | undefined {
+  if (!publishableKey) return undefined;
+  const match = /^pk_(?:test|live)_([A-Za-z0-9+/=_-]+)$/.exec(publishableKey.trim());
+  if (!match?.[1]) return undefined;
+  try {
+    const decoded = Buffer.from(match[1], 'base64').toString('utf8').replace(/\$$/, '').trim();
+    if (/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(decoded)) {
+      return decoded.toLowerCase();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export interface AppConfig {
   appMode: 'self-hosted' | 'cloud';
   nodeEnv: string;
@@ -50,12 +65,16 @@ export interface AppConfig {
     pass: string;
     from: string;
   };
-  auth0?: {
-    domain: string;
-    clientId: string;
-    audience: string;
+  clerk?: {
+    publishableKey: string;
+    secretKey?: string;
+    frontendApi?: string;
+    jwksUrl?: string;
+    issuer?: string;
   };
   allowMockProvider: boolean;
+  /** Test-only escape hatch for multi-user self-hosted E2E scenarios; always false in dev/prod */
+  allowMultiSignupInTest?: boolean;
   pgbossSchema?: string;
 }
 
@@ -66,8 +85,28 @@ export function loadConfig(): AppConfig {
     throw new Error('DATABASE_URL environment variable is required');
   }
 
+  const appMode = process.env.APP_MODE?.trim().toLowerCase() === 'cloud' ? 'cloud' : 'self-hosted';
+  const clerkPublishableKey = (
+    process.env.CLERK_PUBLISHABLE_KEY ||
+    process.env.VITE_CLERK_PUBLISHABLE_KEY ||
+    ''
+  ).trim();
+  const clerkSecretKey = (process.env.CLERK_SECRET_KEY || '').trim() || undefined;
+  const clerkFrontendApi = extractClerkFrontendApi(clerkPublishableKey);
+
+  if (appMode === 'cloud' && nodeEnv === 'production') {
+    if (!clerkPublishableKey) {
+      throw new Error(
+        'Missing required CLERK_PUBLISHABLE_KEY (or VITE_CLERK_PUBLISHABLE_KEY) in cloud production mode'
+      );
+    }
+    if (!clerkSecretKey) {
+      throw new Error('Missing required CLERK_SECRET_KEY in cloud production mode');
+    }
+  }
+
   return {
-    appMode: process.env.APP_MODE === 'cloud' ? 'cloud' : 'self-hosted',
+    appMode,
     nodeEnv,
     host: process.env.HOST ?? '127.0.0.1',
     port: Number(process.env.PORT ?? 3000),
@@ -91,12 +130,14 @@ export function loadConfig(): AppConfig {
           from: process.env.SMTP_FROM ?? 'Askmink <noreply@askmink.local>',
         }
       : undefined,
-    auth0:
-      process.env.AUTH0_DOMAIN && process.env.AUTH0_CLIENT_ID
+    clerk:
+      appMode === 'cloud' && (clerkPublishableKey || clerkSecretKey)
         ? {
-            domain: process.env.AUTH0_DOMAIN,
-            clientId: process.env.AUTH0_CLIENT_ID,
-            audience: process.env.AUTH0_AUDIENCE ?? '',
+            publishableKey: clerkPublishableKey,
+            secretKey: clerkSecretKey,
+            frontendApi: clerkFrontendApi,
+            jwksUrl: process.env.CLERK_JWKS_URL || undefined,
+            issuer: process.env.CLERK_ISSUER || undefined,
           }
         : undefined,
     allowMockProvider: nodeEnv === 'test' || process.env.ALLOW_MOCK_AI === 'true',
