@@ -8359,7 +8359,7 @@ function ByokPurposeSection({
                               <CardTitle className="truncate">{k.label}</CardTitle>
                               {isActiveKey && (
                                 <Badge variant="secondary" className="text-[10px] shrink-0">
-                                  {t?.byokActiveBadge || 'Active'}
+                                  {t?.byokActiveBadge || 'Default'}
                                 </Badge>
                               )}
                               <span className="text-[11px] text-muted-foreground tabular-nums">
@@ -8557,7 +8557,7 @@ function ByokPurposeSection({
                 }
               }}
             >
-              {t?.byokActivateBtn || 'Activate'}
+              {t?.byokActivateBtn || 'Set as default'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -8733,7 +8733,7 @@ function ByokEditProviderDialog({
                   {t?.byokDetailStatus || 'Status'}
                 </span>
                 <span className="text-foreground">
-                  {isActiveKey ? t?.byokActiveBadge || 'Active' : t?.inactive || 'Inactive'} ·{' '}
+                  {isActiveKey ? t?.byokActiveBadge || 'Default' : t?.inactive || 'Inactive'} ·{' '}
                   {modelsCount} {modelsCount === 1 ? 'modelo' : 'modelos'}
                 </span>
               </div>

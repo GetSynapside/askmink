@@ -16,8 +16,10 @@ import {
 } from 'lucide-react';
 import type { SupportedLanguage } from '@askmink/shared';
 import { apiRequest } from '@/lib/api';
+import { cn } from '@/lib/utils';
 import { SafeMarkdown, isSafeHttpUrl } from '@/components/SafeMarkdown';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -38,6 +40,7 @@ interface WidgetStudioViewProps {
   agent: any;
   lang: SupportedLanguage;
   t: Record<string, string>;
+  canRemoveBranding?: boolean;
   onAgentUpdated: () => Promise<void> | void;
   onDirtyChange?: (dirty: boolean) => void;
   onRegisterSave?: (fn: (() => Promise<boolean>) | null) => void;
@@ -210,6 +213,7 @@ export function WidgetStudioView({
   agent,
   lang,
   t,
+  canRemoveBranding = true,
   onAgentUpdated,
   onDirtyChange,
   onRegisterSave,
@@ -642,15 +646,36 @@ export function WidgetStudioView({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 pt-1">
-              <Label htmlFor="widget-branding-switch" className="cursor-pointer">
-                {t.showBrandingLabel}
-              </Label>
-              <Switch
-                id="widget-branding-switch"
-                checked={showBranding}
-                onCheckedChange={setShowBranding}
-              />
+            <div className="space-y-1 pt-1">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Label
+                    htmlFor="widget-branding-switch"
+                    className={cn(canRemoveBranding ? 'cursor-pointer' : 'cursor-not-allowed opacity-80')}
+                  >
+                    {t.showBrandingLabel}
+                  </Label>
+                  {!canRemoveBranding && (
+                    <Badge variant="info" className="text-[10px] shrink-0">
+                      Plus
+                    </Badge>
+                  )}
+                </div>
+                <Switch
+                  id="widget-branding-switch"
+                  disabled={!canRemoveBranding}
+                  checked={canRemoveBranding ? showBranding : true}
+                  onCheckedChange={(checked) => {
+                    if (!canRemoveBranding) return;
+                    setShowBranding(checked);
+                  }}
+                />
+              </div>
+              {!canRemoveBranding && (
+                <p className="text-[11px] text-muted-foreground">
+                  {t.showBrandingPlusHint || 'Available on the Plus plan in Cloud mode.'}
+                </p>
+              )}
             </div>
           </div>
 
@@ -1280,7 +1305,7 @@ export function WidgetStudioView({
                       </button>
                     </form>
 
-                    {showBranding && (
+                    {(canRemoveBranding ? showBranding : true) && (
                       <div
                         className={`py-1.5 text-center text-[10px] ${
                           isDarkWidget

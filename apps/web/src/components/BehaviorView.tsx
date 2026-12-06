@@ -5,7 +5,9 @@ import {
   Check,
   GitBranch,
   Plus,
+  RotateCcw,
   Save,
+  SlidersHorizontal,
   Wrench,
   X,
 } from 'lucide-react';
@@ -34,6 +36,7 @@ import {
   type WorkflowNodeType,
 } from '@/lib/workflow';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import {
@@ -115,19 +118,39 @@ export function BehaviorView({
   );
   const aiKeys = aiSettingsPayload?.keys || [];
   const modelDetails = aiSettingsPayload?.modelDetails || {};
-  const [chatProviderKeyId, setChatProviderKeyId] = useState<string>(agent.chatProviderKeyId || '');
-  const [chatModel, setChatModel] = useState<string>(agent.chatModel || '');
+  const savedCustomChat = Boolean(agent.hasCustomChatConfig);
+  const savedCustomEmbedding = Boolean(agent.hasCustomEmbeddingConfig);
+  const [useCustomChat, setUseCustomChat] = useState<boolean>(savedCustomChat);
+  const [useCustomEmbedding, setUseCustomEmbedding] = useState<boolean>(savedCustomEmbedding);
+  const [chatProviderKeyId, setChatProviderKeyId] = useState<string>(
+    savedCustomChat ? agent.chatProviderKeyId || '' : ''
+  );
+  const [chatModel, setChatModel] = useState<string>(savedCustomChat ? agent.chatModel || '' : '');
   const [chatReasoningEffort, setChatReasoningEffort] = useState<string>(
-    agent.chatReasoningEffort || ''
+    savedCustomChat ? agent.chatReasoningEffort || '' : ''
   );
   const [embeddingProviderKeyId, setEmbeddingProviderKeyId] = useState<string>(
-    agent.embeddingProviderKeyId || ''
+    savedCustomEmbedding ? agent.embeddingProviderKeyId || '' : ''
   );
-  const [embeddingModel, setEmbeddingModel] = useState<string>(agent.embeddingModel || '');
+  const [embeddingModel, setEmbeddingModel] = useState<string>(
+    savedCustomEmbedding ? agent.embeddingModel || '' : ''
+  );
   const [showEmbeddingConfirmDialog, setShowEmbeddingConfirmDialog] = useState(false);
 
   const chatKeys = useMemo(() => aiKeys.filter((k) => k.purpose === 'chat'), [aiKeys]);
   const embeddingKeys = useMemo(() => aiKeys.filter((k) => k.purpose === 'embedding'), [aiKeys]);
+  const accountChatKey = useMemo(
+    () => chatKeys.find((k) => k.id === aiSettingsPayload?.settings?.chatProviderKeyId) || null,
+    [chatKeys, aiSettingsPayload?.settings?.chatProviderKeyId]
+  );
+  const accountChatModel = aiSettingsPayload?.settings?.chatModel || '';
+  const accountEmbeddingKey = useMemo(
+    () =>
+      embeddingKeys.find((k) => k.id === aiSettingsPayload?.settings?.embeddingProviderKeyId) ||
+      null,
+    [embeddingKeys, aiSettingsPayload?.settings?.embeddingProviderKeyId]
+  );
+  const accountEmbeddingModel = aiSettingsPayload?.settings?.embeddingModel || '';
   const selectedChatKey = useMemo(
     () => chatKeys.find((k) => k.id === chatProviderKeyId) || null,
     [chatKeys, chatProviderKeyId]
@@ -144,6 +167,21 @@ export function BehaviorView({
         : [];
     return chatModel && base.length > 0 && !base.includes(chatModel) ? [chatModel, ...base] : base;
   }, [selectedChatKey, chatModel]);
+  const allChatModelOptions = useMemo(() => {
+    const opts: Array<{ keyId: string; keyLabel: string; provider: string; modelId: string }> = [];
+    for (const k of chatKeys) {
+      const models: string[] =
+        Array.isArray(k.enabledModels) && k.enabledModels.length > 0
+          ? k.enabledModels
+          : k.defaultModel
+            ? [k.defaultModel]
+            : [];
+      for (const m of models) {
+        opts.push({ keyId: k.id, keyLabel: k.label, provider: k.provider, modelId: m });
+      }
+    }
+    return opts;
+  }, [chatKeys]);
   const selectedChatModelDetails = useMemo(() => {
     if (!selectedChatKey?.provider || !chatModel) return null;
     return modelDetails[`${selectedChatKey.provider}:${chatModel}`] || null;
@@ -162,23 +200,21 @@ export function BehaviorView({
       ? [embeddingModel, ...base]
       : base;
   }, [selectedEmbeddingKey, embeddingModel]);
-
-  useEffect(() => {
-    if (!aiSettingsPayload) return;
-    const keysList = aiSettingsPayload.keys || [];
-    const embList = keysList.filter((k) => k.purpose === 'embedding');
-    if (!agent.embeddingProviderKeyId && embList.length > 0) {
-      const fallbackEmb =
-        embList.find((k) => k.id === aiSettingsPayload.settings?.embeddingProviderKeyId) ||
-        embList[0];
-      if (fallbackEmb) {
-        setEmbeddingProviderKeyId(fallbackEmb.id);
-        if (!agent.embeddingModel && fallbackEmb.defaultModel) {
-          setEmbeddingModel(fallbackEmb.defaultModel);
-        }
+  const allEmbeddingModelOptions = useMemo(() => {
+    const opts: Array<{ keyId: string; keyLabel: string; provider: string; modelId: string }> = [];
+    for (const k of embeddingKeys) {
+      const models: string[] =
+        Array.isArray(k.enabledModels) && k.enabledModels.length > 0
+          ? k.enabledModels
+          : k.defaultModel
+            ? [k.defaultModel]
+            : [];
+      for (const m of models) {
+        opts.push({ keyId: k.id, keyLabel: k.label, provider: k.provider, modelId: m });
       }
     }
-  }, [aiSettingsPayload, agent.id, agent.embeddingProviderKeyId, agent.embeddingModel]);
+    return opts;
+  }, [embeddingKeys]);
 
   const templates = useMemo(() => getAgentTemplates(lang), [lang]);
 
@@ -190,28 +226,39 @@ export function BehaviorView({
     () => JSON.stringify(loadAgentWorkflow(agent.id, agent.systemPrompt || '')),
     [agent.id, agent.systemPrompt]
   );
+  const chatConfigDirty =
+    useCustomChat !== savedCustomChat ||
+    (useCustomChat &&
+      (chatProviderKeyId !== (agent.chatProviderKeyId || '') ||
+        chatModel !== (agent.chatModel || '') ||
+        chatReasoningEffort !== (agent.chatReasoningEffort || '')));
+  const embeddingConfigDirty =
+    useCustomEmbedding !== savedCustomEmbedding ||
+    (useCustomEmbedding &&
+      (embeddingProviderKeyId !== (agent.embeddingProviderKeyId || '') ||
+        embeddingModel !== (agent.embeddingModel || '')));
+  const effectiveNextEmbKeyId = useCustomEmbedding
+    ? embeddingProviderKeyId
+    : aiSettingsPayload?.settings?.embeddingProviderKeyId || '';
+  const effectiveNextEmbModel = useCustomEmbedding
+    ? embeddingModel
+    : aiSettingsPayload?.settings?.embeddingModel || '';
   const embeddingConfigChanged =
-    embeddingProviderKeyId !== (agent.embeddingProviderKeyId || '') ||
-    embeddingModel !== (agent.embeddingModel || '');
+    embeddingConfigDirty &&
+    ((agent.embeddingProviderKeyId || '') !== effectiveNextEmbKeyId ||
+      (agent.embeddingModel || '') !== effectiveNextEmbModel);
   const isDirty = useMemo(
     () =>
       name !== (agent.name || '') ||
-      chatProviderKeyId !== (agent.chatProviderKeyId || '') ||
-      chatModel !== (agent.chatModel || '') ||
-      chatReasoningEffort !== (agent.chatReasoningEffort || '') ||
-      embeddingConfigChanged ||
+      chatConfigDirty ||
+      embeddingConfigDirty ||
       JSON.stringify(promptRules) !== savedPromptRulesJson ||
       JSON.stringify(workflow) !== savedWorkflowJson,
     [
       name,
       agent.name,
-      chatProviderKeyId,
-      agent.chatProviderKeyId,
-      chatModel,
-      agent.chatModel,
-      chatReasoningEffort,
-      agent.chatReasoningEffort,
-      embeddingConfigChanged,
+      chatConfigDirty,
+      embeddingConfigDirty,
       promptRules,
       savedPromptRulesJson,
       workflow,
@@ -231,14 +278,31 @@ export function BehaviorView({
     const loaded = loadAgentWorkflow(agent.id, agent.systemPrompt || '');
     setWorkflow(loaded);
     setSelectedNodeId(loaded.nodes[0]?.id || '');
-    setChatProviderKeyId(agent.chatProviderKeyId || '');
-    setChatModel(agent.chatModel || '');
-    setChatReasoningEffort(agent.chatReasoningEffort || '');
-    setEmbeddingProviderKeyId(agent.embeddingProviderKeyId || '');
-    setEmbeddingModel(agent.embeddingModel || '');
     setShowEmbeddingConfirmDialog(false);
     setNotice(null);
   }, [agent.id]);
+
+  // Sync AI override fields when agent or its override flags update
+  useEffect(() => {
+    const customChat = Boolean(agent.hasCustomChatConfig);
+    const customEmb = Boolean(agent.hasCustomEmbeddingConfig);
+    setUseCustomChat(customChat);
+    setUseCustomEmbedding(customEmb);
+    setChatProviderKeyId(customChat ? agent.chatProviderKeyId || '' : '');
+    setChatModel(customChat ? agent.chatModel || '' : '');
+    setChatReasoningEffort(customChat ? agent.chatReasoningEffort || '' : '');
+    setEmbeddingProviderKeyId(customEmb ? agent.embeddingProviderKeyId || '' : '');
+    setEmbeddingModel(customEmb ? agent.embeddingModel || '' : '');
+  }, [
+    agent.id,
+    agent.hasCustomChatConfig,
+    agent.hasCustomEmbeddingConfig,
+    agent.chatProviderKeyId,
+    agent.chatModel,
+    agent.chatReasoningEffort,
+    agent.embeddingProviderKeyId,
+    agent.embeddingModel,
+  ]);
 
   // Clear notice when switching between Workflow and Prompt & Rules sections
   useEffect(() => {
@@ -462,7 +526,16 @@ export function BehaviorView({
       });
       return false;
     }
-    if (embeddingKeys.length > 0 && (!embeddingProviderKeyId || !embeddingModel.trim())) {
+    if (useCustomChat && chatKeys.length > 0 && (!chatProviderKeyId || !chatModel.trim())) {
+      setNotice({
+        type: 'err',
+        text:
+          t.agentChatRequiredErr ||
+          'Select a custom Chat provider and model, or switch back to account default.',
+      });
+      return false;
+    }
+    if (useCustomEmbedding && embeddingKeys.length > 0 && (!embeddingProviderKeyId || !embeddingModel.trim())) {
       setNotice({
         type: 'err',
         text:
@@ -484,11 +557,14 @@ export function BehaviorView({
         body: {
           name: name.trim() || agent.name,
           systemPrompt: compiledPrompt,
-          ...(chatProviderKeyId ? { chatProviderKeyId } : {}),
-          ...(chatModel.trim() ? { chatModel: chatModel.trim() } : {}),
-          chatReasoningEffort: chatReasoningEffort ? (chatReasoningEffort as ReasoningEffort) : null,
-          ...(embeddingProviderKeyId ? { embeddingProviderKeyId } : {}),
-          ...(embeddingModel.trim() ? { embeddingModel: embeddingModel.trim() } : {}),
+          chatProviderKeyId: useCustomChat ? chatProviderKeyId || null : null,
+          ...(useCustomChat && chatModel.trim() ? { chatModel: chatModel.trim() } : {}),
+          chatReasoningEffort:
+            useCustomChat && chatReasoningEffort ? (chatReasoningEffort as ReasoningEffort) : null,
+          embeddingProviderKeyId: useCustomEmbedding ? embeddingProviderKeyId || null : null,
+          ...(useCustomEmbedding && embeddingModel.trim()
+            ? { embeddingModel: embeddingModel.trim() }
+            : {}),
           ...(confirmEmbeddingReindex ? { confirmReindex: true } : {}),
         },
       });
@@ -960,178 +1036,358 @@ export function BehaviorView({
                   )}
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="space-y-2.5 p-3.5 rounded-xl border border-border bg-muted/20">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="agent-chat-key" className="text-xs">
-                      {t.agentChatProviderLabel || 'Chat provider / token'}
-                    </Label>
-                    <Select
-                      value={chatProviderKeyId}
-                      onValueChange={(val) => {
-                        setChatProviderKeyId(val);
-                        const found = chatKeys.find((k) => k.id === val);
-                        const firstModel = found?.enabledModels?.[0] || found?.defaultModel;
-                        if (firstModel) {
-                          setChatModel(firstModel);
-                        }
-                      }}
-                      disabled={chatKeys.length === 0}
-                    >
-                      <SelectTrigger id="agent-chat-key">
-                        <SelectValue
-                          placeholder={t.agentSelectChatKeyPh || 'Select a Chat token'}
-                        />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {chatKeys.map((k) => (
-                          <SelectItem key={k.id} value={k.id}>
-                            {k.label} ({k.provider})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="agent-chat-model" className="text-xs">
-                      {t.chatModelLabel || 'Chat model'}
-                    </Label>
-                    {chatKeyModels.length > 0 ? (
-                      <Select
-                        value={chatModel}
-                        onValueChange={(nextModel) => {
-                          setChatModel(nextModel);
-                          const nextDetails = selectedChatKey?.provider
-                            ? modelDetails[`${selectedChatKey.provider}:${nextModel}`]
-                            : null;
-                          const nextOpts = getReasoningEffortOptions(nextDetails);
-                          if (
-                            chatReasoningEffort &&
-                            nextOpts.length > 0 &&
-                            !nextOpts.includes(chatReasoningEffort as ReasoningEffort)
-                          ) {
-                            setChatReasoningEffort('');
-                          }
+                <div className="space-y-3 p-3.5 rounded-xl border border-border bg-muted/20">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-foreground">
+                        {t.byokChatSectionTitle || 'Chat'}
+                      </span>
+                      <Badge variant={useCustomChat ? 'info' : 'secondary'} className="text-[10px]">
+                        {useCustomChat
+                          ? t.customLabel || 'Custom'
+                          : t.agentUsingAccountDefault || 'Using account default'}
+                      </Badge>
+                    </div>
+                    {useCustomChat ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          setUseCustomChat(false);
+                          setChatProviderKeyId('');
+                          setChatModel('');
+                          setChatReasoningEffort('');
                         }}
                       >
-                        <SelectTrigger id="agent-chat-model" className="font-mono">
-                          <SelectValue placeholder="gpt-4o-mini" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {chatKeyModels.map((m) => {
-                            const mDetails = selectedChatKey?.provider
-                              ? modelDetails[`${selectedChatKey.provider}:${m}`]
-                              : null;
-                            const priceLabel = formatModelPrice(mDetails?.pricing);
-                            return (
-                              <SelectItem key={m} value={m} className="font-mono">
-                                <span>{m}</span>
-                                {priceLabel ? (
-                                  <span className="ml-2 text-[10px] text-muted-foreground">
-                                    ({priceLabel})
-                                  </span>
-                                ) : null}
-                              </SelectItem>
-                            );
-                          })}
-                        </SelectContent>
-                      </Select>
+                        <RotateCcw className="size-3" aria-hidden="true" />
+                        <span>{t.agentUseAccountDefaultBtn || 'Use account default'}</span>
+                      </Button>
                     ) : (
-                      <Input
-                        id="agent-chat-model"
-                        value={chatModel}
-                        onChange={(e) => setChatModel(e.target.value)}
-                        placeholder="gpt-4o-mini"
-                        className="font-mono"
-                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={chatKeys.length === 0}
+                        onClick={() => setUseCustomChat(true)}
+                      >
+                        <SlidersHorizontal className="size-3" aria-hidden="true" />
+                        <span>{t.agentSelectCustomModelBtn || 'Select custom model'}</span>
+                      </Button>
                     )}
-                    <ModelMetaBadges details={selectedChatModelDetails} className="pt-0.5" />
                   </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="agent-chat-reasoning-effort" className="text-xs">
-                      {t.reasoningEffortLabel || 'Reasoning effort'}
-                    </Label>
-                    <Select
-                      value={chatReasoningEffort || '__default__'}
-                      onValueChange={(val) =>
-                        setChatReasoningEffort(val === '__default__' ? '' : val)
-                      }
-                    >
-                      <SelectTrigger id="agent-chat-reasoning-effort">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__default__">
-                          {t.reasoningEffortDefault || 'Default (provider)'}
-                        </SelectItem>
-                        {chatReasoningOptions.map((lvl) => (
-                          <SelectItem key={lvl} value={lvl} className="capitalize">
-                            {lvl}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
+
+                  {!useCustomChat ? (
+                    <div className="rounded-lg border border-border/80 bg-card px-3 py-2.5 text-xs space-y-1">
+                      <p className="text-[11px] text-muted-foreground">
+                        {t.agentUsingAccountDefault || 'Using account default'}
+                      </p>
+                      {accountChatKey && accountChatModel ? (
+                        <p className="font-mono text-xs text-foreground truncate">
+                          {accountChatKey.label} · {accountChatModel}
+                        </p>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">
+                          {t.agentNoAccountDefault || 'No account default configured yet.'}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="agent-chat-key" className="text-xs">
+                          {t.agentChatProviderLabel || 'Chat provider / token'}
+                        </Label>
+                        <Select
+                          value={chatProviderKeyId}
+                          onValueChange={(val) => {
+                            setChatProviderKeyId(val);
+                            const found = chatKeys.find((k) => k.id === val);
+                            const firstModel = found?.enabledModels?.[0] || found?.defaultModel;
+                            setChatModel(firstModel || '');
+                          }}
+                          disabled={chatKeys.length === 0}
+                        >
+                          <SelectTrigger id="agent-chat-key">
+                            <SelectValue
+                              placeholder={t.agentSelectChatKeyPh || 'Select a Chat token'}
+                            />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {chatKeys.map((k) => (
+                              <SelectItem key={k.id} value={k.id}>
+                                {k.label} ({k.provider})
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="agent-chat-model" className="text-xs">
+                          {t.chatModelLabel || 'Chat model'}
+                        </Label>
+                        <Select
+                          value={
+                            selectedChatKey
+                              ? chatModel
+                              : chatProviderKeyId && chatModel
+                                ? `${chatProviderKeyId}::${chatModel}`
+                                : ''
+                          }
+                          onValueChange={(val) => {
+                            let nextKey = selectedChatKey;
+                            let nextModel = val;
+                            if (!selectedChatKey && val.includes('::')) {
+                              const sepIdx = val.indexOf('::');
+                              const kId = val.slice(0, sepIdx);
+                              nextModel = val.slice(sepIdx + 2);
+                              nextKey = chatKeys.find((k) => k.id === kId) || null;
+                              setChatProviderKeyId(kId);
+                            }
+                            setChatModel(nextModel);
+                            const nextDetails = nextKey?.provider
+                              ? modelDetails[`${nextKey.provider}:${nextModel}`]
+                              : null;
+                            const nextOpts = getReasoningEffortOptions(nextDetails);
+                            if (
+                              chatReasoningEffort &&
+                              nextOpts.length > 0 &&
+                              !nextOpts.includes(chatReasoningEffort as ReasoningEffort)
+                            ) {
+                              setChatReasoningEffort('');
+                            }
+                          }}
+                          disabled={
+                            selectedChatKey
+                              ? chatKeyModels.length === 0
+                              : allChatModelOptions.length === 0
+                          }
+                        >
+                          <SelectTrigger id="agent-chat-model" className="font-mono">
+                            <SelectValue
+                              placeholder={
+                                t.byokSelectModelPh || 'Select a registered model'
+                              }
+                            />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {selectedChatKey
+                              ? chatKeyModels.map((m) => {
+                                  const mDetails = selectedChatKey?.provider
+                                    ? modelDetails[`${selectedChatKey.provider}:${m}`]
+                                    : null;
+                                  const priceLabel = formatModelPrice(mDetails?.pricing);
+                                  return (
+                                    <SelectItem key={m} value={m} className="font-mono">
+                                      <span>{m}</span>
+                                      {priceLabel ? (
+                                        <span className="ml-2 text-[10px] text-muted-foreground">
+                                          ({priceLabel})
+                                        </span>
+                                      ) : null}
+                                    </SelectItem>
+                                  );
+                                })
+                              : allChatModelOptions.map((opt) => {
+                                  const mDetails = modelDetails[`${opt.provider}:${opt.modelId}`];
+                                  const priceLabel = formatModelPrice(mDetails?.pricing);
+                                  return (
+                                    <SelectItem
+                                      key={`${opt.keyId}::${opt.modelId}`}
+                                      value={`${opt.keyId}::${opt.modelId}`}
+                                      className="font-mono"
+                                    >
+                                      <span>{opt.modelId}</span>
+                                      <span className="ml-2 text-[10px] font-sans text-muted-foreground">
+                                        · {opt.keyLabel}
+                                        {priceLabel ? ` (${priceLabel})` : ''}
+                                      </span>
+                                    </SelectItem>
+                                  );
+                                })}
+                          </SelectContent>
+                        </Select>
+                        <ModelMetaBadges details={selectedChatModelDetails} className="pt-0.5" />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="agent-chat-reasoning-effort" className="text-xs">
+                          {t.reasoningEffortLabel || 'Reasoning effort'}
+                        </Label>
+                        <Select
+                          value={chatReasoningEffort || '__default__'}
+                          onValueChange={(val) =>
+                            setChatReasoningEffort(val === '__default__' ? '' : val)
+                          }
+                        >
+                          <SelectTrigger id="agent-chat-reasoning-effort">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__default__">
+                              {t.reasoningEffortDefault || 'Default (provider)'}
+                            </SelectItem>
+                            {chatReasoningOptions.map((lvl) => (
+                              <SelectItem key={lvl} value={lvl} className="capitalize">
+                                {lvl}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </>
+                  )}
                 </div>
 
-                <div className="space-y-2.5 p-3.5 rounded-xl border border-border bg-muted/20">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="agent-embedding-key" className="text-xs">
-                      {t.agentEmbeddingProviderLabel || 'Active embedding provider / token'}
-                    </Label>
-                    <Select
-                      value={embeddingProviderKeyId}
-                      onValueChange={(val) => {
-                        setEmbeddingProviderKeyId(val);
-                        const found = embeddingKeys.find((k) => k.id === val);
-                        const firstModel = found?.enabledModels?.[0] || found?.defaultModel;
-                        if (firstModel) {
-                          setEmbeddingModel(firstModel);
-                        }
-                      }}
-                      disabled={embeddingKeys.length === 0}
-                    >
-                      <SelectTrigger id="agent-embedding-key">
-                        <SelectValue
-                          placeholder={t.agentSelectEmbeddingKeyPh || 'Select an Embedding token'}
-                        />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {embeddingKeys.map((k) => (
-                          <SelectItem key={k.id} value={k.id}>
-                            {k.label} ({k.provider})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="agent-embedding-model" className="text-xs">
-                      {t.embeddingModelLabel || 'Embedding model'}
-                    </Label>
-                    {embeddingKeyModels.length > 0 ? (
-                      <Select value={embeddingModel} onValueChange={setEmbeddingModel}>
-                        <SelectTrigger id="agent-embedding-model" className="font-mono">
-                          <SelectValue placeholder="text-embedding-3-small" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {embeddingKeyModels.map((m) => (
-                            <SelectItem key={m} value={m} className="font-mono">
-                              {m}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                <div className="space-y-3 p-3.5 rounded-xl border border-border bg-muted/20">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-foreground">
+                        {t.byokEmbeddingSectionTitle || 'Embedding'}
+                      </span>
+                      <Badge
+                        variant={useCustomEmbedding ? 'info' : 'secondary'}
+                        className="text-[10px]"
+                      >
+                        {useCustomEmbedding
+                          ? t.customLabel || 'Custom'
+                          : t.agentUsingAccountDefault || 'Using account default'}
+                      </Badge>
+                    </div>
+                    {useCustomEmbedding ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          setUseCustomEmbedding(false);
+                          setEmbeddingProviderKeyId('');
+                          setEmbeddingModel('');
+                        }}
+                      >
+                        <RotateCcw className="size-3" aria-hidden="true" />
+                        <span>{t.agentUseAccountDefaultBtn || 'Use account default'}</span>
+                      </Button>
                     ) : (
-                      <Input
-                        id="agent-embedding-model"
-                        required={embeddingKeys.length > 0}
-                        value={embeddingModel}
-                        onChange={(e) => setEmbeddingModel(e.target.value)}
-                        placeholder="text-embedding-3-small"
-                        className="font-mono"
-                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={embeddingKeys.length === 0}
+                        onClick={() => setUseCustomEmbedding(true)}
+                      >
+                        <SlidersHorizontal className="size-3" aria-hidden="true" />
+                        <span>{t.agentSelectCustomModelBtn || 'Select custom model'}</span>
+                      </Button>
                     )}
                   </div>
+
+                  {!useCustomEmbedding ? (
+                    <div className="rounded-lg border border-border/80 bg-card px-3 py-2.5 text-xs space-y-1">
+                      <p className="text-[11px] text-muted-foreground">
+                        {t.agentUsingAccountDefault || 'Using account default'}
+                      </p>
+                      {accountEmbeddingKey && accountEmbeddingModel ? (
+                        <p className="font-mono text-xs text-foreground truncate">
+                          {accountEmbeddingKey.label} · {accountEmbeddingModel}
+                        </p>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">
+                          {t.agentNoAccountDefault || 'No account default configured yet.'}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="agent-embedding-key" className="text-xs">
+                          {t.agentEmbeddingProviderLabel || 'Embedding provider / token'}
+                        </Label>
+                        <Select
+                          value={embeddingProviderKeyId}
+                          onValueChange={(val) => {
+                            setEmbeddingProviderKeyId(val);
+                            const found = embeddingKeys.find((k) => k.id === val);
+                            const firstModel = found?.enabledModels?.[0] || found?.defaultModel;
+                            setEmbeddingModel(firstModel || '');
+                          }}
+                          disabled={embeddingKeys.length === 0}
+                        >
+                          <SelectTrigger id="agent-embedding-key">
+                            <SelectValue
+                              placeholder={
+                                t.agentSelectEmbeddingKeyPh || 'Select an Embedding token'
+                              }
+                            />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {embeddingKeys.map((k) => (
+                              <SelectItem key={k.id} value={k.id}>
+                                {k.label} ({k.provider})
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="agent-embedding-model" className="text-xs">
+                          {t.embeddingModelLabel || 'Embedding model'}
+                        </Label>
+                        <Select
+                          value={
+                            selectedEmbeddingKey
+                              ? embeddingModel
+                              : embeddingProviderKeyId && embeddingModel
+                                ? `${embeddingProviderKeyId}::${embeddingModel}`
+                                : ''
+                          }
+                          onValueChange={(val) => {
+                            if (!selectedEmbeddingKey && val.includes('::')) {
+                              const sepIdx = val.indexOf('::');
+                              const kId = val.slice(0, sepIdx);
+                              const mId = val.slice(sepIdx + 2);
+                              setEmbeddingProviderKeyId(kId);
+                              setEmbeddingModel(mId);
+                            } else {
+                              setEmbeddingModel(val);
+                            }
+                          }}
+                          disabled={
+                            selectedEmbeddingKey
+                              ? embeddingKeyModels.length === 0
+                              : allEmbeddingModelOptions.length === 0
+                          }
+                        >
+                          <SelectTrigger id="agent-embedding-model" className="font-mono">
+                            <SelectValue
+                              placeholder={
+                                t.byokSelectModelPh || 'Select a registered model'
+                              }
+                            />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {selectedEmbeddingKey
+                              ? embeddingKeyModels.map((m) => (
+                                  <SelectItem key={m} value={m} className="font-mono">
+                                    {m}
+                                  </SelectItem>
+                                ))
+                              : allEmbeddingModelOptions.map((opt) => (
+                                  <SelectItem
+                                    key={`${opt.keyId}::${opt.modelId}`}
+                                    value={`${opt.keyId}::${opt.modelId}`}
+                                    className="font-mono"
+                                  >
+                                    <span>{opt.modelId}</span>
+                                    <span className="ml-2 text-[10px] font-sans text-muted-foreground">
+                                      · {opt.keyLabel}
+                                    </span>
+                                  </SelectItem>
+                                ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
 

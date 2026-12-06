@@ -382,7 +382,7 @@ export function ByokProviderModelsTable({
                             </span>
                             {isModelActive && (
                               <Badge variant="success" className="text-[10px]">
-                                {t?.byokActiveBadge || 'Active'}
+                                {t?.byokActiveBadge || 'Default'}
                               </Badge>
                             )}
                             {isSyncingModel && (
@@ -460,7 +460,7 @@ export function ByokProviderModelsTable({
                                 onClick={() => onActivateModel(m)}
                                 className="h-7 px-2.5 text-xs"
                               >
-                                {t?.byokActivateBtn || 'Activate'}
+                                {t?.byokActivateBtn || 'Set as default'}
                               </Button>
                               <Button
                                 type="button"
