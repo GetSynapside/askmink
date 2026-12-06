@@ -26,7 +26,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          'vendor-clerk': ['@clerk/clerk-react'],
+          'vendor-clerk': ['@clerk/react'],
           'vendor-radix': [
             '@radix-ui/react-alert-dialog',
             '@radix-ui/react-avatar',

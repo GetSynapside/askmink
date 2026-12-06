@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
-import { ClerkProvider, useAuth, useClerk } from '@clerk/clerk-react';
+import { ClerkProvider, useAuth, useClerk } from '@clerk/react';
 import { setAuthTokenProvider } from '@/lib/api';
 import { CloudAuthContext } from '@/lib/cloud-auth';
 
