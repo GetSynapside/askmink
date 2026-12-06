@@ -104,9 +104,6 @@ export function loadConfig(): AppConfig {
         'Missing required CLERK_PUBLISHABLE_KEY (or VITE_CLERK_PUBLISHABLE_KEY) in cloud production mode'
       );
     }
-    if (!clerkSecretKey) {
-      throw new Error('Missing required CLERK_SECRET_KEY in cloud production mode');
-    }
   }
 
   return {
