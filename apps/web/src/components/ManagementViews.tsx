@@ -4655,12 +4655,39 @@ export function ScheduleRulesView({
   } = useAgentScheduleData(agent.id);
   const data = scheduleData || { rules: [], blocks: [], bookings: [] };
 
+  const defaultTimezone = useMemo(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    } catch {
+      return 'UTC';
+    }
+  }, []);
+  const timezoneOptions = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          defaultTimezone,
+          'UTC',
+          'America/Sao_Paulo',
+          'America/New_York',
+          'America/Chicago',
+          'America/Los_Angeles',
+          'Europe/London',
+          'Europe/Lisbon',
+          'Europe/Madrid',
+          'Asia/Tokyo',
+        ])
+      ),
+    [defaultTimezone]
+  );
+
   // Create Availability Modal state
   const [createOpen, setCreateOpen] = useState(false);
   const [daySelection, setDaySelection] = useState<string>('1');
   const [startTime, setStartTime] = useState('09:00');
   const [endTime, setEndTime] = useState('17:00');
   const [slotDurationMinutes, setSlotDurationMinutes] = useState('30');
+  const [timezone, setTimezone] = useState(defaultTimezone);
   const [creatingRule, setCreatingRule] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -4761,7 +4788,7 @@ export function ScheduleRulesView({
               startTime,
               endTime,
               slotDurationMinutes: duration,
-              timezone: 'UTC',
+              timezone: timezone || defaultTimezone,
             },
           })
         )
@@ -5076,7 +5103,7 @@ export function ScheduleRulesView({
               <DialogTitle>{t?.scheduleAddRuleTitle || 'Add Availability Window'}</DialogTitle>
               <DialogDescription>
                 {t?.scheduleModalDesc ||
-                  'Set recurring booking windows (UTC) for your agent to offer visitors.'}
+                  'Set recurring booking windows for your agent to offer visitors.'}
               </DialogDescription>
             </DialogHeader>
 
@@ -5151,6 +5178,22 @@ export function ScheduleRulesView({
                     onChange={(e) => setEndTime(e.target.value)}
                   />
                 </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="sched-timezone">{t?.scheduleTimezoneLabel || 'Timezone'}</Label>
+                <Select value={timezone} onValueChange={setTimezone}>
+                  <SelectTrigger id="sched-timezone">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {timezoneOptions.map((tz) => (
+                      <SelectItem key={tz} value={tz}>
+                        {tz}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
 
               <DialogFooter>
@@ -9685,7 +9728,7 @@ export function AccountProfileView({
 
   return (
     <div className="page-enter flex-1 overflow-y-auto sidebar-scroll p-5 lg:p-6">
-      <div className="w-full space-y-6">
+      <div className="max-w-3xl mx-auto space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5 flex-wrap">
@@ -9699,17 +9742,6 @@ export function AccountProfileView({
                 'Manage your personal details, workspace name, and account security.'}
             </p>
           </div>
-          {onNavigateToByok && (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onNavigateToByok}
-              className="self-start sm:self-center shrink-0"
-            >
-              <KeyRound className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              <span>{t?.profileQuickByokBtn || 'Manage Global BYOK Keys'}</span>
-            </Button>
-          )}
         </div>
 
         {notice && (
@@ -9916,12 +9948,14 @@ export function AccountWorkspaceView({
   t,
   onNavigate,
   onWorkspaceUpdated,
+  onAccountUpdated,
 }: {
   appMode?: 'self-hosted' | 'cloud';
   isPlus?: boolean;
   t?: Record<string, string>;
   onNavigate?: (tab: string) => void;
   onWorkspaceUpdated?: (workspace: { id: string; name: string }) => void;
+  onAccountUpdated?: () => Promise<void> | void;
 }) {
   const {
     data,
@@ -9940,10 +9974,27 @@ export function AccountWorkspaceView({
     };
   }>('account/workspace', () => apiRequest('/api/account/workspace'));
 
+  const {
+    data: settingsData,
+    isLoading: settingsLoading,
+    setData: setSettingsData,
+  } = useCachedQuery<{ settings: { allowedDomains?: string[] } }>('account/settings', () =>
+    apiRequest<{ settings: { allowedDomains?: string[] } }>('/api/account/settings')
+  );
+
+  const serverDomains = Array.isArray(settingsData?.settings?.allowedDomains)
+    ? settingsData!.settings.allowedDomains
+    : [];
+  const serverDomainsText = serverDomains.join('\n');
+
   const workspace = data?.workspace ?? null;
   const [name, setName] = useState(workspace?.name || '');
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [domainsText, setDomainsText] = useState(serverDomainsText);
+  const [domainsDirty, setDomainsDirty] = useState(false);
+  const [savingDomains, setSavingDomains] = useState(false);
+  const [justSavedDomains, setJustSavedDomains] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
@@ -9953,10 +10004,52 @@ export function AccountWorkspaceView({
   }, [workspace?.name, dirty, workspace]);
 
   useEffect(() => {
+    if (!domainsDirty && settingsData) {
+      setDomainsText(serverDomainsText);
+    }
+  }, [serverDomainsText, domainsDirty, settingsData]);
+
+  useEffect(() => {
     if (queryError) {
       setNotice({ type: 'err', text: queryError.message });
     }
   }, [queryError]);
+
+  const parsedDomains = domainsText
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  async function handleSaveDomains(e: React.FormEvent) {
+    e.preventDefault();
+    if (savingDomains) return;
+    setSavingDomains(true);
+    setNotice(null);
+    setJustSavedDomains(false);
+    try {
+      const res = await apiRequest<{ settings: { allowedDomains: string[] } }>(
+        '/api/account/settings',
+        {
+          method: 'PATCH',
+          body: { allowedDomains: parsedDomains },
+        }
+      );
+      const nextDomains = res.settings?.allowedDomains || [];
+      setSettingsData({ settings: { allowedDomains: nextDomains } });
+      setDomainsText(nextDomains.join('\n'));
+      setDomainsDirty(false);
+      setNotice({
+        type: 'ok',
+        text: t?.globalDomainsSavedMsg || 'Allowed domains updated globally for all agents.',
+      });
+      setJustSavedDomains(true);
+      void Promise.resolve(onAccountUpdated?.()).catch(() => undefined);
+    } catch (err) {
+      setNotice({ type: 'err', text: (err as Error).message });
+    } finally {
+      setSavingDomains(false);
+    }
+  }
 
   const canEdit = workspace?.role === 'owner' || workspace?.role === 'admin';
   const effectiveMode = workspace?.mode ?? appMode;
@@ -10092,6 +10185,90 @@ export function AccountWorkspaceView({
             </form>
           </Card>
         )}
+
+        {/* Allowed Domains */}
+        <Card className="p-5">
+          {settingsLoading ? (
+            <div className="space-y-4" aria-busy="true">
+              <Skeleton className="h-4 w-36" />
+              <Skeleton className="h-28 w-full rounded-lg" />
+              <div className="flex justify-end">
+                <Skeleton className="h-8 w-28 rounded-md" />
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleSaveDomains} className="space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <span
+                    className="size-8 rounded-lg bg-secondary text-secondary-foreground flex items-center justify-center shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  >
+                    <Globe className="size-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <Label
+                      htmlFor="account-allowed-domains"
+                      className="text-sm font-semibold text-foreground"
+                    >
+                      {t?.globalDomainsTitle || 'Allowed Domains'}
+                    </Label>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      {t?.globalDomainsSubtitle ||
+                        'Authorized origins allowed to embed any agent in this account (one per line).'}
+                    </p>
+                  </div>
+                </div>
+                <Badge variant="secondary" className="shrink-0 tabular-nums">
+                  {parsedDomains.length}
+                </Badge>
+              </div>
+
+              <div className="space-y-1.5">
+                <Textarea
+                  id="account-allowed-domains"
+                  name="allowed_domains"
+                  rows={5}
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder={'https://seusite.com.br\nhttp://localhost:5173'}
+                  value={domainsText}
+                  onChange={(e) => {
+                    setDomainsText(e.target.value);
+                    setDomainsDirty(true);
+                    setJustSavedDomains(false);
+                  }}
+                  aria-describedby="account-allowed-domains-hint"
+                  className="font-mono text-xs leading-relaxed"
+                />
+                <p id="account-allowed-domains-hint" className="text-[11px] text-muted-foreground">
+                  {t?.globalDomainsHint ||
+                    'Example: https://yourdomain.com (include protocol http:// or https://).'}
+                </p>
+              </div>
+
+              <div className="flex justify-end">
+                <Button type="submit" disabled={savingDomains}>
+                  {savingDomains ? (
+                    <Spinner size="xs" decorative />
+                  ) : (
+                    justSavedDomains && <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {savingDomains
+                      ? t?.saving || 'Saving...'
+                      : justSavedDomains
+                        ? t?.savedShort || 'Saved!'
+                        : t?.byokSaveDomains || 'Save Domains'}
+                  </span>
+                </Button>
+              </div>
+            </form>
+          )}
+        </Card>
+
+        <ApiKeysCard t={t} />
       </div>
     </div>
   );

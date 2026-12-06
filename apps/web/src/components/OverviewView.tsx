@@ -3,23 +3,16 @@ import {
   AlertTriangle,
   ArrowUpRight,
   BadgeCheck,
-  BookOpen,
   Calendar,
   CalendarClock,
   Check,
-  CheckCircle2,
-  Code2,
-  Cpu,
   Gauge,
-  Globe,
   LifeBuoy,
   Lock,
   MessageSquare,
   Paintbrush,
-  Settings,
   Sparkles,
   Users,
-  Wrench,
 } from 'lucide-react';
 import {
   DEFAULT_SYSTEM_PROMPTS_BY_LANG,
@@ -105,7 +98,6 @@ export function OverviewView({
   const kpis = overview?.kpis ?? { conversations: 0, openTickets: 0, bookings: 0, leads: 0 };
   const knowledge = overview?.knowledge ?? { total: 0, ready: 0, chunks: 0 };
   const usage = overview?.usage ?? { turns: 0, tokens: 0, toolCalls: 0 };
-  const allowedDomains: string[] = Array.isArray(agent.allowedDomains) ? agent.allowedDomains : [];
   const recentTickets: any[] = overview?.recentTickets ?? [];
   const upcomingBookings: any[] = overview?.upcomingBookings ?? [];
 
@@ -226,9 +218,9 @@ export function OverviewView({
   }
 
   return (
-    <div className="page-enter flex flex-1 min-h-0 overflow-hidden">
+    <div className="page-enter flex flex-col xl:flex-row flex-1 min-h-0 overflow-y-auto xl:overflow-hidden">
       {/* Center Dashboard Column */}
-      <div className="flex-1 overflow-y-auto sidebar-scroll">
+      <div className="flex-1 xl:overflow-y-auto sidebar-scroll">
         <div className="max-w-6xl mx-auto p-5 lg:p-6 space-y-6">
           {/* Clean Agent Header */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -594,170 +586,8 @@ export function OverviewView({
             </Card>
           )}
 
-          {/* Agent Setup & Quick Access Modules */}
-          <section className="space-y-2.5">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              {t.setupReadiness}
-            </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => onNavigate('knowledge')}
-                className="bg-card border border-border hover:border-foreground/25 rounded-xl p-3.5 text-left transition flex items-start gap-3 shadow-2xs cursor-pointer"
-              >
-                <span
-                  className="size-8 rounded-lg bg-secondary text-secondary-foreground flex items-center justify-center shrink-0"
-                  aria-hidden="true"
-                >
-                  <BookOpen className="size-4" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-semibold text-foreground whitespace-normal leading-snug">
-                      {t.setupDocsTitle}
-                    </span>
-                    {knowledge.ready > 0 && (
-                      <CheckCircle2 className="size-3.5 text-emerald-500 shrink-0" aria-hidden="true" />
-                    )}
-                  </div>
-                  <div className="text-[11px] text-muted-foreground mt-0.5 whitespace-normal leading-snug">
-                    {knowledge.chunks > 0
-                      ? `${knowledge.chunks.toLocaleString(locale)} ${t.setupDocsReady}`
-                      : t.setupDocsEmpty}
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onNavigate('widget')}
-                className="bg-card border border-border hover:border-foreground/25 rounded-xl p-3.5 text-left transition flex items-start gap-3 shadow-2xs cursor-pointer"
-              >
-                <span
-                  className="size-8 rounded-lg flex items-center justify-center shrink-0 border border-black/10"
-                  style={{ backgroundColor: agent.primaryColor || '#2563EB' }}
-                  aria-hidden="true"
-                >
-                  <Paintbrush className="size-4 text-white" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-foreground whitespace-normal leading-snug">
-                    {t.setupWidgetTitle}
-                  </div>
-                  <div className="text-[11px] text-muted-foreground mt-0.5 whitespace-normal leading-snug">
-                    {t.setupWidgetDesc} · {(agent.defaultLanguage || 'en').toUpperCase()}
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onNavigate('tools')}
-                className="bg-card border border-border hover:border-foreground/25 rounded-xl p-3.5 text-left transition flex items-start gap-3 shadow-2xs cursor-pointer"
-              >
-                <span
-                  className="size-8 rounded-lg bg-secondary text-secondary-foreground flex items-center justify-center shrink-0"
-                  aria-hidden="true"
-                >
-                  <Wrench className="size-4" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-foreground whitespace-normal leading-snug">
-                    {t.setupToolsTitle}
-                  </div>
-                  <div className="text-[11px] text-muted-foreground mt-0.5 whitespace-normal leading-snug">
-                    {t.setupToolsDesc}
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={onOpenEmbed}
-                className="bg-card border border-border hover:border-foreground/25 rounded-xl p-3.5 text-left transition flex items-start gap-3 shadow-2xs cursor-pointer"
-              >
-                <span
-                  className="size-8 rounded-lg bg-secondary text-secondary-foreground flex items-center justify-center shrink-0"
-                  aria-hidden="true"
-                >
-                  <Code2 className="size-4" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-foreground whitespace-normal leading-snug">
-                    {t.setupEmbedTitle}
-                  </div>
-                  <div className="text-[11px] text-muted-foreground mt-0.5 whitespace-normal leading-snug">
-                    {allowedDomains.length} {t.setupDomainsCount}
-                  </div>
-                </div>
-              </button>
-            </div>
-          </section>
-
-          {/* Runtime & Metering Row */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <Card className="p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-foreground flex items-center gap-2">
-                  <Cpu className="size-4 text-muted-foreground" aria-hidden="true" />
-                  <span>{t.runtimeTitle}</span>
-                </h2>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={() => onNavigate('account/byok')}
-                  aria-label={t.configureSettings}
-                >
-                  <Settings className="size-3.5" aria-hidden="true" />
-                </Button>
-              </div>
-
-              <dl className="space-y-2.5 text-xs">
-                <div className="flex items-center justify-between gap-3">
-                  <dt className="text-muted-foreground shrink-0">{t.chatModelLabel}</dt>
-                  {activeChatModel ? (
-                    <dd className="font-mono text-[11px] text-foreground bg-muted border border-border px-2 py-0.5 rounded-md truncate">
-                      {activeChatModel}
-                    </dd>
-                  ) : (
-                    <dd className="text-[11px] text-muted-foreground">
-                      {t.notConfigured || 'Not configured'}
-                    </dd>
-                  )}
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <dt className="text-muted-foreground shrink-0">{t.embeddingModelLabel}</dt>
-                  {activeEmbeddingModel ? (
-                    <dd
-                      className="font-mono text-[11px] text-foreground bg-muted border border-border px-2 py-0.5 rounded-md truncate"
-                      title={activeEmbeddingModel}
-                    >
-                      {String(activeEmbeddingModel).split('/').pop()}
-                    </dd>
-                  ) : (
-                    <dd className="text-[11px] text-muted-foreground">
-                      {t.notConfigured || 'Not configured'}
-                    </dd>
-                  )}
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <dt className="text-muted-foreground shrink-0">{t.vectorDimsLabel}</dt>
-                  <dd className="font-medium text-foreground tabular-nums">
-                    {agent.embeddingDimensions ? `${agent.embeddingDimensions}d` : t.vectorAuto}
-                  </dd>
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <dt className="text-muted-foreground shrink-0">{t.widgetLangLabel}</dt>
-                  <dd className="inline-flex items-center gap-1 font-medium text-foreground uppercase">
-                    <Globe className="size-3 text-muted-foreground" aria-hidden="true" />
-                    <span>{agent.defaultLanguage || 'en'}</span>
-                  </dd>
-                </div>
-              </dl>
-            </Card>
-
-            <Card className="p-5 flex flex-col justify-between space-y-4">
+          {/* Usage & Capacity */}
+          <Card className="p-5 flex flex-col justify-between space-y-4">
               <div>
                 <h2 className="text-sm font-semibold text-foreground">{t.usageCapacity}</h2>
                 <div className="mt-2 flex items-baseline gap-2">
@@ -795,8 +625,7 @@ export function OverviewView({
                   <p className="text-xs text-muted-foreground leading-relaxed">{t.noUsageYet}</p>
                 </div>
               )}
-            </Card>
-          </div>
+          </Card>
 
           {/* Recent Tickets & Escalations */}
           <Card className="overflow-hidden">
@@ -861,10 +690,10 @@ export function OverviewView({
       </div>
 
       {/* Right Context Panel */}
-      <aside className="hidden xl:flex w-[316px] border-l border-border bg-card flex-col overflow-y-auto sidebar-scroll p-4 space-y-5 shrink-0">
+      <aside className="w-full xl:w-[316px] border-t xl:border-t-0 xl:border-l border-border bg-card flex flex-col xl:overflow-y-auto sidebar-scroll p-4 space-y-5 shrink-0">
         {/* Pastel Mesh Agent Card */}
         <Card className="rounded-2xl overflow-hidden shrink-0">
-          <div className="h-20 mesh-banner" />
+          <div className="h-16 mesh-banner" />
           <div className="px-4 pb-4 -mt-7">
             <Avatar className="size-14 border-4 border-card shadow-xs">
               <AvatarFallback
@@ -878,37 +707,11 @@ export function OverviewView({
               <h2 className="text-sm font-semibold text-foreground truncate">{agent.name}</h2>
               <BadgeCheck className="size-4 text-blue-600 shrink-0" aria-hidden="true" />
             </div>
-            <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
-              <span className="truncate">{agent.chatModel}</span>
-              <Badge variant="success" className="text-[10px]">
-                {t.online}
-              </Badge>
-            </div>
-
-            <div className="mt-3 grid grid-cols-3 gap-1.5">
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={() => onNavigate('widget')}
-              >
-                <Paintbrush className="size-3" aria-hidden="true" />
-                <span>{t.quickWidgetBtn}</span>
-              </Button>
-              <Button type="button" variant="outline" size="xs" onClick={onOpenEmbed}>
-                <Code2 className="size-3" aria-hidden="true" />
-                <span>{t.quickEmbedBtn}</span>
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={() => onNavigate('tools')}
-              >
-                <Wrench className="size-3" aria-hidden="true" />
-                <span>{t.quickToolsBtn}</span>
-              </Button>
-            </div>
+            {activeChatModel && (
+              <div className="mt-1 text-xs font-mono text-muted-foreground truncate">
+                {activeChatModel}
+              </div>
+            )}
           </div>
         </Card>
 
@@ -1084,22 +887,6 @@ export function OverviewView({
           )}
         </div>
 
-        {/* Bottom Pastel Mesh Highlight Card */}
-        <Card className="mt-auto p-4 rounded-2xl mesh-recap shrink-0">
-          <div className="size-7 rounded-lg bg-background border border-border flex items-center justify-center mb-2.5">
-            <Sparkles className="size-4 text-foreground" aria-hidden="true" />
-          </div>
-          <h3 className="text-sm font-semibold text-foreground">{t.recapTitle}</h3>
-          <p className="text-xs text-muted-foreground mt-1">{t.recapDesc}</p>
-          <Button
-            type="button"
-            onClick={() => onNavigate('playground')}
-            className="mt-3 w-full"
-          >
-            <Sparkles className="size-3.5" aria-hidden="true" />
-            <span>{t.openPlayground}</span>
-          </Button>
-        </Card>
       </aside>
     </div>
   );

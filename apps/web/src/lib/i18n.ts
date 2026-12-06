@@ -59,7 +59,7 @@ const EN_DICT = {
     createFirstAgentDesc:
       'Configure BYOK keys, index your docs, connect HTTP/MCP tools, customize the widget, and embed it with one line of code.',
     embedInstructions:
-      'Paste this script tag on any authorized domain configured in Account > Settings:',
+      'Paste this script tag on any authorized domain configured in Account > Workspace:',
     // Overview redesigned copy
     overviewSubtitle: 'Embeddable AI Sales & Support Agent',
     customizeWidget: 'Customize Widget',
@@ -752,6 +752,7 @@ const EN_DICT = {
     bySynapside: 'by Synapside',
     loadingApp: 'Loading Askmink...',
     goToAccountSettings: 'Go to Account > Settings',
+    configureAllowedDomains: 'Configure Allowed Domains',
     showPassword: 'Show password',
     hidePassword: 'Hide password',
     onboardingAgentLangLabel: 'Agent language',
@@ -930,7 +931,8 @@ const EN_DICT = {
     toolsEmptyHint: 'Add an HTTP tool or connect a remote MCP server so your agent can execute live actions.',
     // Schedule modal + tables
     scheduleNewRuleBtn: 'New Availability',
-    scheduleModalDesc: 'Set recurring booking windows (UTC) for your agent to offer visitors.',
+    scheduleModalDesc: 'Set recurring booking windows for your agent to offer visitors.',
+    scheduleTimezoneLabel: 'Timezone',
     scheduleSlotDurationLabel: 'Slot duration',
     scheduleRuleCreatedMsg: 'Availability rule added.',
     scheduleRuleDeletedMsg: 'Availability rule deleted.',
@@ -1076,7 +1078,7 @@ const PT_DICT: TranslationDict = {
     createFirstAgentDesc:
       'Configure chaves BYOK, indexe documentos, conecte tools HTTP/MCP, personalize o widget e instale com uma linha de código.',
     embedInstructions:
-      'Cole esta tag script em qualquer domínio autorizado em Conta > Configurações:',
+      'Cole esta tag script em qualquer domínio autorizado em Conta > Workspace:',
     // Overview redesigned copy
     overviewSubtitle: 'Agente de IA embarcado para Vendas e Suporte',
     customizeWidget: 'Personalizar Widget',
@@ -1769,6 +1771,7 @@ const PT_DICT: TranslationDict = {
     bySynapside: 'por Synapside',
     loadingApp: 'Carregando Askmink...',
     goToAccountSettings: 'Ir para Conta > Configurações',
+    configureAllowedDomains: 'Configurar Domínios Permitidos',
     showPassword: 'Mostrar senha',
     hidePassword: 'Ocultar senha',
     onboardingAgentLangLabel: 'Idioma do agente',
@@ -1947,7 +1950,8 @@ const PT_DICT: TranslationDict = {
     toolsEmptyHint: 'Adicione uma tool HTTP ou conecte um servidor MCP remoto para o agente executar ações reais.',
     // Schedule modal + tables
     scheduleNewRuleBtn: 'Nova Disponibilidade',
-    scheduleModalDesc: 'Defina janelas recorrentes de agendamento (UTC) para o agente oferecer aos visitantes.',
+    scheduleModalDesc: 'Defina janelas recorrentes de agendamento para o agente oferecer aos visitantes.',
+    scheduleTimezoneLabel: 'Fuso horário',
     scheduleSlotDurationLabel: 'Duração do slot',
     scheduleRuleCreatedMsg: 'Regra de disponibilidade adicionada.',
     scheduleRuleDeletedMsg: 'Regra de disponibilidade excluída.',
@@ -2090,7 +2094,7 @@ const ES_DICT: TranslationDict = {
     createFirstAgentDesc:
       'Configura claves BYOK, indexa documentos, conecta tools HTTP/MCP, personaliza el widget e instálalo en una línea.',
     embedInstructions:
-      'Pega esta etiqueta script en cualquier dominio autorizado en Cuenta > Configuración:',
+      'Pega esta etiqueta script en cualquier dominio autorizado en Cuenta > Workspace:',
     // Overview redesigned copy
     overviewSubtitle: 'Agente de IA embebible para Ventas y Soporte',
     customizeWidget: 'Personalizar Widget',
@@ -2783,6 +2787,7 @@ const ES_DICT: TranslationDict = {
     bySynapside: 'por Synapside',
     loadingApp: 'Cargando Askmink...',
     goToAccountSettings: 'Ir a Cuenta > Configuración',
+    configureAllowedDomains: 'Configurar Dominios Permitidos',
     showPassword: 'Mostrar contraseña',
     hidePassword: 'Ocultar contraseña',
     onboardingAgentLangLabel: 'Idioma del agente',
@@ -2961,7 +2966,8 @@ const ES_DICT: TranslationDict = {
     toolsEmptyHint: 'Agrega una tool HTTP o conecta un servidor MCP remoto para que tu agente ejecute acciones en vivo.',
     // Schedule modal + tables
     scheduleNewRuleBtn: 'Nueva Disponibilidad',
-    scheduleModalDesc: 'Define ventanas recurrentes de reserva (UTC) para que el agente ofrezca citas.',
+    scheduleModalDesc: 'Define ventanas recurrentes de reserva para que el agente ofrezca citas.',
+    scheduleTimezoneLabel: 'Zona horaria',
     scheduleSlotDurationLabel: 'Duración del bloque',
     scheduleRuleCreatedMsg: 'Regla de disponibilidad agregada.',
     scheduleRuleDeletedMsg: 'Regla de disponibilidad eliminada.',

@@ -538,6 +538,7 @@ export function WidgetStudioView({
 
   const renderedMessages = previewMode === 'cards' ? demoMessages : messages;
   const isDarkWidget = prefs.theme === 'dark';
+  const isDarkHost = hostTheme === 'dark';
 
   return (
     <div className="page-enter flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
@@ -931,9 +932,9 @@ export function WidgetStudioView({
               }`}
             >
               <div className="flex items-center gap-1.5" aria-hidden="true">
-                <span className="size-2.5 rounded-full bg-[#E5E7EB] dark:bg-[#475569]" />
-                <span className="size-2.5 rounded-full bg-[#E5E7EB] dark:bg-[#475569]" />
-                <span className="size-2.5 rounded-full bg-[#E5E7EB] dark:bg-[#475569]" />
+                <span className={cn('size-2.5 rounded-full', isDarkHost ? 'bg-slate-600' : 'bg-[#E5E7EB]')} />
+                <span className={cn('size-2.5 rounded-full', isDarkHost ? 'bg-slate-600' : 'bg-[#E5E7EB]')} />
+                <span className={cn('size-2.5 rounded-full', isDarkHost ? 'bg-slate-600' : 'bg-[#E5E7EB]')} />
               </div>
               <div
                 className={`flex-1 max-w-xs mx-auto text-center text-[11px] px-3 py-0.5 rounded-md truncate ${

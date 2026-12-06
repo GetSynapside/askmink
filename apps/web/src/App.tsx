@@ -126,9 +126,6 @@ const AccountProfileView = lazy(() =>
 const AccountWorkspaceView = lazy(() =>
   loadManagementViews().then((m) => ({ default: m.AccountWorkspaceView }))
 );
-const AccountSettingsView = lazy(() =>
-  loadManagementViews().then((m) => ({ default: m.AccountSettingsView }))
-);
 const InboxView = lazy(() => loadManagementViews().then((m) => ({ default: m.InboxView })));
 const KnowledgeView = lazy(() =>
   loadManagementViews().then((m) => ({ default: m.KnowledgeView }))
@@ -315,13 +312,13 @@ function resolveTabFromLocation(): string {
   ) {
     return 'account/byok/chat';
   }
-  if (path === 'account/settings' || path === 'account/setting' || path === 'settings') {
-    return 'account/settings';
-  }
-  if (path === 'account/profile' || path === 'profile') {
-    return 'account/profile';
-  }
-  if (path === 'account/workspace' || path === 'workspace') {
+  if (
+    path === 'account/settings' ||
+    path === 'account/setting' ||
+    path === 'settings' ||
+    path === 'account/workspace' ||
+    path === 'workspace'
+  ) {
     return 'account/workspace';
   }
   if (path === 'account/team' || path === 'team') {
@@ -521,6 +518,7 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
       { id: 'behavior', label: t.tabPromptRules, icon: FileText },
       { id: 'widget', label: t.widgetStudio, icon: Paintbrush },
       { id: 'playground', label: t.playground, icon: Sparkles },
+      { id: 'webhooks', label: t.webhooks, icon: Webhook },
     ],
   };
 
@@ -536,7 +534,6 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
         items: [
           { id: 'account/profile', label: t.profileNavLabel || 'Profile', icon: User },
           { id: 'account/team', label: t.teamNavLabel || 'Team', icon: UserPlus },
-          { id: 'account/workspace', label: t.workspaceNavLabel || 'Workspace', icon: Building2 },
           ...(appMode === 'cloud'
             ? [{ id: 'account/quota', label: t.quotaNavLabel || 'Quota & Plan', icon: Gauge }]
             : []),
@@ -546,22 +543,9 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
         id: 'workspace',
         label: t.settingsGroupWorkspace || t.workspaceLabel || 'Workspace',
         items: [
-          {
-            id: 'account/byok/chat',
-            label: t.byokNavLabel || 'BYOK',
-            icon: KeyRound,
-            children: [
-              { id: 'account/byok/chat', label: t.byokChatSectionTitle || 'Chat' },
-              { id: 'account/byok/embedding', label: t.byokEmbeddingSectionTitle || 'Embedding' },
-            ],
-          },
-          { id: 'account/settings', label: t.settingsNavLabel || 'Settings', icon: Settings },
+          { id: 'account/workspace', label: t.workspaceNavLabel || 'Workspace', icon: Building2 },
+          { id: 'account/byok/chat', label: t.byokNavLabel || 'BYOK', icon: KeyRound },
         ],
-      },
-      {
-        id: 'agent',
-        label: t.settingsGroupAgent || t.agentLabel || 'Agent',
-        items: [{ id: 'webhooks', label: t.webhooks, icon: Webhook }],
       },
     ],
     items: [
@@ -571,14 +555,18 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
       ...(appMode === 'cloud'
         ? [{ id: 'account/quota', label: t.quotaNavLabel || 'Quota & Plan', icon: Gauge }]
         : []),
-      { id: 'account/byok/chat', label: `${t.byokNavLabel || 'BYOK'} · ${t.byokChatSectionTitle || 'Chat'}`, icon: KeyRound },
-      { id: 'account/byok/embedding', label: `${t.byokNavLabel || 'BYOK'} · ${t.byokEmbeddingSectionTitle || 'Embedding'}`, icon: KeyRound },
-      { id: 'account/settings', label: t.settingsNavLabel || 'Settings', icon: Settings },
-      { id: 'webhooks', label: t.webhooks, icon: Webhook },
+      { id: 'account/byok/chat', label: t.byokNavLabel || 'BYOK', icon: KeyRound },
     ],
   };
 
   const primaryContexts = [
+    {
+      id: 'overview',
+      label: t.overview || 'Overview',
+      icon: LayoutDashboard,
+      defaultTab: 'overview',
+      items: [{ id: 'overview', label: t.overview || 'Overview', icon: LayoutDashboard }],
+    },
     inboxContext,
     appsContext,
     {
@@ -600,7 +588,10 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
       label: t.contextSchedule || t.schedule,
       icon: Calendar,
       defaultTab: 'schedule',
-      items: [{ id: 'schedule', label: t.schedule, icon: Calendar }],
+      items: [
+        { id: 'schedule', label: t.schedule, icon: Calendar },
+        { id: 'schedule-rules', label: t.scheduleRulesTitle || 'Weekly Rules', icon: Clock },
+      ],
     },
     {
       id: 'data',
@@ -611,7 +602,6 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
         { id: 'knowledge', label: t.knowledge, icon: BookOpen },
         { id: 'tools', label: t.tools, icon: Wrench },
         { id: 'products', label: t.products, icon: ShoppingBag },
-        { id: 'schedule-rules', label: t.scheduleRulesTitle || 'Weekly Rules', icon: Clock },
       ],
     },
   ];
@@ -620,8 +610,8 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
 
   const activeContext =
     appContexts.find((ctx) => ctx.items.some((item) => item.id === tab)) ??
-    (tab === 'account/profile' ? settingsContext : appsContext);
-  const showContextSidebar = tab !== 'overview' && activeContext.items.length > 1;
+    (ACCOUNT_TABS.has(tab) ? settingsContext : appsContext);
+  const showContextSidebar = activeContext.items.length > 1;
 
   const allNavItems = appContexts.flatMap((c) => c.items);
   const currentNav = allNavItems.find((n) => n.id === tab);
@@ -1114,7 +1104,9 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
     const hasChildren = Array.isArray(item.children) && item.children.length > 0;
     const isActive = hasChildren
       ? item.children!.some((c) => c.id === tab) || tab === 'account/byok'
-      : tab === item.id;
+      : tab === item.id ||
+        (item.id === 'account/byok/chat' &&
+          (tab === 'account/byok' || tab === 'account/byok/embedding'));
     const isAccountItem = ACCOUNT_TABS.has(item.id);
     const href =
       !isAccountItem && activeAgentId
@@ -1272,7 +1264,7 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
             >
               {primaryContexts.map((ctx) => {
                 const Icon = ctx.icon;
-                const isContextActive = tab !== 'overview' && activeContext.id === ctx.id;
+                const isContextActive = activeContext.id === ctx.id;
                 const tooltipId = `rail-tip-${ctx.id}`;
                 return (
                   <div key={ctx.id} className="flex justify-center w-full">
@@ -1365,60 +1357,6 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
                     </div>
                   )}
                 </div>
-
-                <DropdownMenuItem
-                  onSelect={() => handleSelectTab('account/profile')}
-                  className={cn(
-                    tab === 'account/profile' && 'bg-accent font-semibold text-accent-foreground'
-                  )}
-                >
-                  <User className="size-3.5" aria-hidden="true" />
-                  <span className="flex-1 truncate">{t.profileNavLabel || 'Profile'}</span>
-                  {tab === 'account/profile' && (
-                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
-                  )}
-                </DropdownMenuItem>
-
-                <DropdownMenuItem
-                  onSelect={() => handleSelectTab('account/team')}
-                  className={cn(
-                    tab === 'account/team' && 'bg-accent font-semibold text-accent-foreground'
-                  )}
-                >
-                  <UserPlus className="size-3.5" aria-hidden="true" />
-                  <span className="flex-1 truncate">{t.teamNavLabel || 'Team'}</span>
-                  {tab === 'account/team' && (
-                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
-                  )}
-                </DropdownMenuItem>
-
-                <DropdownMenuItem
-                  onSelect={() => handleSelectTab('account/workspace')}
-                  className={cn(
-                    tab === 'account/workspace' && 'bg-accent font-semibold text-accent-foreground'
-                  )}
-                >
-                  <Building2 className="size-3.5" aria-hidden="true" />
-                  <span className="flex-1 truncate">{t.workspaceNavLabel || 'Workspace'}</span>
-                  {tab === 'account/workspace' && (
-                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
-                  )}
-                </DropdownMenuItem>
-
-                {appMode === 'cloud' && (
-                  <DropdownMenuItem
-                    onSelect={() => handleSelectTab('account/quota')}
-                    className={cn(
-                      tab === 'account/quota' && 'bg-accent font-semibold text-accent-foreground'
-                    )}
-                  >
-                    <Gauge className="size-3.5" aria-hidden="true" />
-                    <span className="flex-1 truncate">{t.quotaNavLabel || 'Quota & Plan'}</span>
-                    {tab === 'account/quota' && (
-                      <Check className="size-3.5 shrink-0" aria-hidden="true" />
-                    )}
-                  </DropdownMenuItem>
-                )}
 
                 {(workspaces.length > 1 || appMode === 'cloud') && (
                   <DropdownMenuSub>
@@ -1702,11 +1640,6 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
               }
               onAccountUpdated={() => loadAgents(activeAgent?.id)}
             />
-          ) : tab === 'account/settings' ? (
-            <AccountSettingsView
-              t={t}
-              onAccountUpdated={() => loadAgents(activeAgent?.id)}
-            />
           ) : tab === 'account/team' ? (
             <TeamView
               currentUser={user}
@@ -1726,12 +1659,13 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
               t={t}
               onNavigate={handleSelectTab}
             />
-          ) : tab === 'account/workspace' ? (
+          ) : tab === 'account/workspace' || tab === 'account/settings' ? (
             <AccountWorkspaceView
               appMode={appMode}
               isPlus={isPlus}
               t={t}
               onNavigate={handleSelectTab}
+              onAccountUpdated={() => loadAgents(activeAgent?.id)}
               onWorkspaceUpdated={(updated) => {
                 setUser((prev: any) => (prev ? { ...prev, workspaceName: updated.name } : prev));
                 setWorkspaces((prev) =>
@@ -2035,35 +1969,46 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
 
       {/* Embed Widget Modal (shadcn Dialog) */}
       <Dialog open={showEmbed} onOpenChange={setShowEmbed}>
-        <DialogContent className="max-w-lg overflow-hidden">
+        <DialogContent
+          className="max-w-2xl overflow-hidden"
+          onOpenAutoFocus={(e) => e.preventDefault()}
+        >
           {activeAgent && (
             <>
-              <DialogHeader>
+              <DialogHeader className="gap-2">
                 <DialogTitle>{t.embedWidget}</DialogTitle>
                 <DialogDescription>{t.embedInstructions}</DialogDescription>
-                <Button
+                <button
                   type="button"
-                  variant="link"
-                  size="xs"
-                  className="h-auto p-0 justify-start text-blue-600 w-fit"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 rounded px-1 -mx-1 py-0.5 w-fit cursor-pointer"
                   onClick={() => {
                     setShowEmbed(false);
-                    handleSelectTab('account/settings');
+                    handleSelectTab('account/workspace');
                   }}
                 >
-                  <Settings className="size-3" aria-hidden="true" />
-                  <span>{t.goToAccountSettings}</span>
-                </Button>
+                  <Globe className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t.configureAllowedDomains || 'Configure Allowed Domains'}</span>
+                </button>
               </DialogHeader>
-              <div className="min-w-0 rounded-xl border border-zinc-800 bg-zinc-950 overflow-hidden">
-                <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-zinc-800 bg-zinc-900">
-                  <span className="text-[11px] font-mono text-zinc-400">HTML</span>
+
+              <div className="min-w-0 rounded-xl border border-zinc-800 bg-[#0d1117] overflow-hidden shadow-sm">
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-zinc-800/80 bg-[#161b22]">
+                  <div className="flex items-center gap-2">
+                    <span className="flex items-center gap-1.5" aria-hidden="true">
+                      <span className="size-2.5 rounded-full bg-zinc-700" />
+                      <span className="size-2.5 rounded-full bg-zinc-700" />
+                      <span className="size-2.5 rounded-full bg-zinc-700" />
+                    </span>
+                    <span className="text-[11px] font-mono font-medium uppercase tracking-wider text-zinc-400">
+                      HTML
+                    </span>
+                  </div>
                   <Button
                     type="button"
                     size="xs"
                     variant="ghost"
                     onClick={() => handleCopySnippet(embedSnippet)}
-                    className="bg-white/10 hover:bg-white/20 text-white hover:text-white"
+                    className="bg-white/10 hover:bg-white/20 text-zinc-100 hover:text-white"
                   >
                     {copiedSnippet ? (
                       <Check className="size-3 text-emerald-400" aria-hidden="true" />
@@ -2073,17 +2018,67 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
                     <span>{copiedSnippet ? t.copied : t.copySnippet}</span>
                   </Button>
                 </div>
-                <pre className="p-3 text-zinc-100 text-xs font-mono whitespace-pre-wrap break-all overflow-x-auto">
-                  {embedSnippet}
+                <pre className="p-4 text-[13px] leading-relaxed font-mono overflow-x-auto">
+                  <code className="flex flex-wrap items-center gap-x-1.5">
+                    <span>
+                      <span className="text-zinc-500">&lt;</span>
+                      <span className="text-rose-400">script</span>
+                    </span>
+                    <span className="whitespace-nowrap">
+                      <span className="text-amber-300">src</span>
+                      <span className="text-zinc-400">=</span>
+                      <span className="text-emerald-400">
+                        &quot;{window.location.origin}/widget.js&quot;
+                      </span>
+                    </span>
+                    <span className="whitespace-nowrap">
+                      <span className="text-amber-300">data-agent</span>
+                      <span className="text-zinc-400">=</span>
+                      <span className="text-emerald-400">&quot;{activeAgent.id}&quot;</span>
+                      <span className="text-zinc-500">&gt;&lt;/</span>
+                      <span className="text-rose-400">script</span>
+                      <span className="text-zinc-500">&gt;</span>
+                    </span>
+                  </code>
                 </pre>
               </div>
-              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground min-w-0">
-                <span>JS API:</span>
-                <code className="break-all">window.Askmink.identify(signedJwt)</code>
-                <span aria-hidden="true">·</span>
-                <code className="break-all">window.Askmink.setContext({'{ ... }'})</code>
-                <span aria-hidden="true">·</span>
-                <code className="break-all">window.Askmink.open()</code>
+
+              <div className="min-w-0 rounded-xl border border-zinc-800 bg-[#0d1117] overflow-hidden">
+                <div className="px-3.5 py-1.5 border-b border-zinc-800/80 bg-[#161b22]">
+                  <span className="text-[11px] font-mono font-medium uppercase tracking-wider text-zinc-400">
+                    JS API
+                  </span>
+                </div>
+                <pre className="p-3.5 text-xs leading-relaxed font-mono overflow-x-auto space-y-1">
+                  <div>
+                    <span className="text-sky-400">window</span>
+                    <span className="text-zinc-400">.</span>
+                    <span className="text-zinc-100">Askmink</span>
+                    <span className="text-zinc-400">.</span>
+                    <span className="text-violet-400">identify</span>
+                    <span className="text-zinc-400">(</span>
+                    <span className="text-amber-300">signedJwt</span>
+                    <span className="text-zinc-400">)</span>
+                  </div>
+                  <div>
+                    <span className="text-sky-400">window</span>
+                    <span className="text-zinc-400">.</span>
+                    <span className="text-zinc-100">Askmink</span>
+                    <span className="text-zinc-400">.</span>
+                    <span className="text-violet-400">setContext</span>
+                    <span className="text-zinc-400">({'{ '}</span>
+                    <span className="text-emerald-400">...</span>
+                    <span className="text-zinc-400">{' }'})</span>
+                  </div>
+                  <div>
+                    <span className="text-sky-400">window</span>
+                    <span className="text-zinc-400">.</span>
+                    <span className="text-zinc-100">Askmink</span>
+                    <span className="text-zinc-400">.</span>
+                    <span className="text-violet-400">open</span>
+                    <span className="text-zinc-400">()</span>
+                  </div>
+                </pre>
               </div>
             </>
           )}
