@@ -4,7 +4,6 @@ import {
   BookOpen,
   CalendarClock,
   CheckCircle2,
-  Gauge,
   MessageSquare,
   Sparkles,
   Users,
@@ -422,9 +421,9 @@ export function QuotaView({
                   />
                   <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
                     <span>
-                      {(kbRemaining ?? 0).toLocaleString(locale)}{' '}
-                      {t.teamSeatsLabel ? `${kbTone.pct}%` : `${kbTone.pct}%`}
+                      {(kbRemaining ?? 0).toLocaleString(locale)} {t.quotaSourcesRemaining || 'remaining'}
                     </span>
+                    <span>{kbTone.pct}%</span>
                   </div>
                 </div>
               )}
@@ -445,48 +444,6 @@ export function QuotaView({
             )}
           </Card>
         </div>
-
-        {/* Free vs Plus Comparison Card */}
-        {isFreeCloud && (
-          <Card className="p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Gauge className="size-4 text-muted-foreground" aria-hidden="true" />
-                <h2 className="text-sm font-semibold text-foreground">
-                  {t.quotaFreeLimitsTitle || 'Free plan limits (Cloud)'}
-                </h2>
-              </div>
-              <Button asChild size="sm">
-                <a href={PLUS_PRICING_URL} target="_blank" rel="noopener noreferrer">
-                  <Sparkles className="size-3.5" aria-hidden="true" />
-                  <span>{t.quotaUpgradePlusBtn || 'Upgrade to Plus'}</span>
-                  <ArrowUpRight className="size-3.5" aria-hidden="true" />
-                </a>
-              </Button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-              <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-1.5">
-                <div className="font-semibold text-foreground">
-                  {t.quotaCompareFreeTitle || 'Free (US$ 0/mo)'}
-                </div>
-                <p className="text-muted-foreground leading-relaxed">
-                  {t.quotaCompareFreeItems ||
-                    'Up to 500 conversations/month · Up to 3 team users · Up to 50 knowledge files · Powered by Askmink badge'}
-                </p>
-              </div>
-              <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 space-y-1.5">
-                <div className="font-semibold text-blue-900">
-                  {t.quotaComparePlusTitle || 'Plus (US$ 9/mo)'}
-                </div>
-                <p className="text-blue-900/90 leading-relaxed">
-                  {t.quotaComparePlusItems ||
-                    'Unlimited conversations · Unlimited team users · Unlimited knowledge base · Remove Askmink branding'}
-                </p>
-              </div>
-            </div>
-          </Card>
-        )}
       </div>
     </div>
   );

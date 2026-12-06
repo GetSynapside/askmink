@@ -122,6 +122,9 @@ const AgentOnboardingFlow = lazy(() =>
 const AccountProfileView = lazy(() =>
   loadManagementViews().then((m) => ({ default: m.AccountProfileView }))
 );
+const AccountWorkspaceView = lazy(() =>
+  loadManagementViews().then((m) => ({ default: m.AccountWorkspaceView }))
+);
 const AccountSettingsView = lazy(() =>
   loadManagementViews().then((m) => ({ default: m.AccountSettingsView }))
 );
@@ -170,6 +173,7 @@ const TAB_PREFETCHERS: Record<string, () => Promise<unknown>> = {
   'account/byok/embedding': loadManagementViews,
   'account/settings': loadManagementViews,
   'account/profile': loadManagementViews,
+  'account/workspace': loadManagementViews,
   'account/team': loadTeamView,
   'account/quota': loadQuotaView,
 };
@@ -245,6 +249,7 @@ const ACCOUNT_TABS = new Set([
   'account/byok/embedding',
   'account/settings',
   'account/profile',
+  'account/workspace',
   'account/team',
   'account/quota',
 ]);
@@ -269,6 +274,7 @@ const VALID_TABS = new Set([
   'account/byok/embedding',
   'account/settings',
   'account/profile',
+  'account/workspace',
   'account/team',
   'account/quota',
 ]);
@@ -313,6 +319,9 @@ function resolveTabFromLocation(): string {
   }
   if (path === 'account/profile' || path === 'profile') {
     return 'account/profile';
+  }
+  if (path === 'account/workspace' || path === 'workspace') {
+    return 'account/workspace';
   }
   if (path === 'account/team' || path === 'team') {
     return 'account/team';
@@ -525,6 +534,7 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
         items: [
           { id: 'account/profile', label: t.profileNavLabel || 'Profile', icon: User },
           { id: 'account/team', label: t.teamNavLabel || 'Team', icon: UserPlus },
+          { id: 'account/workspace', label: t.workspaceNavLabel || 'Workspace', icon: Building2 },
           ...(appMode === 'cloud'
             ? [{ id: 'account/quota', label: t.quotaNavLabel || 'Quota & Plan', icon: Gauge }]
             : []),
@@ -555,6 +565,7 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
     items: [
       { id: 'account/profile', label: t.profileNavLabel || 'Profile', icon: User },
       { id: 'account/team', label: t.teamNavLabel || 'Team', icon: UserPlus },
+      { id: 'account/workspace', label: t.workspaceNavLabel || 'Workspace', icon: Building2 },
       ...(appMode === 'cloud'
         ? [{ id: 'account/quota', label: t.quotaNavLabel || 'Quota & Plan', icon: Gauge }]
         : []),
@@ -1347,6 +1358,19 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
                   )}
                 </DropdownMenuItem>
 
+                <DropdownMenuItem
+                  onSelect={() => handleSelectTab('account/workspace')}
+                  className={cn(
+                    tab === 'account/workspace' && 'bg-accent font-semibold text-accent-foreground'
+                  )}
+                >
+                  <Building2 className="size-3.5" aria-hidden="true" />
+                  <span className="flex-1 truncate">{t.workspaceNavLabel || 'Workspace'}</span>
+                  {tab === 'account/workspace' && (
+                    <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                </DropdownMenuItem>
+
                 {appMode === 'cloud' && (
                   <DropdownMenuItem
                     onSelect={() => handleSelectTab('account/quota')}
@@ -1667,6 +1691,19 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
               lang={lang}
               t={t}
               onNavigate={handleSelectTab}
+            />
+          ) : tab === 'account/workspace' ? (
+            <AccountWorkspaceView
+              appMode={appMode}
+              isPlus={isPlus}
+              t={t}
+              onNavigate={handleSelectTab}
+              onWorkspaceUpdated={(updated) => {
+                setUser((prev: any) => (prev ? { ...prev, workspaceName: updated.name } : prev));
+                setWorkspaces((prev) =>
+                  prev.map((ws) => (ws.id === updated.id ? { ...ws, name: updated.name } : ws))
+                );
+              }}
             />
           ) : tab === 'account/profile' ? (
             <AccountProfileView

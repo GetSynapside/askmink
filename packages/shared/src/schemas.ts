@@ -253,6 +253,10 @@ export const UpdateAccountProfileSchema = z.object({
   workspaceName: z.string().trim().min(2).max(100).optional(),
 });
 
+export const UpdateWorkspaceSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+});
+
 export const ChangePasswordSchema = z.object({
   currentPassword: z.string().min(1).max(128),
   newPassword: PasswordSchema,

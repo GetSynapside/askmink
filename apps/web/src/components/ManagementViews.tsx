@@ -6,6 +6,7 @@ import {
   ArrowUpDown,
   Ban,
   BookOpen,
+  Building2,
   Calendar,
   Check,
   CheckCircle2,
@@ -35,6 +36,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   SlidersHorizontal,
+  Sparkles,
   Terminal,
   Trash2,
   Upload,
@@ -9619,7 +9621,6 @@ export function AccountProfileView({
   const profile = profileData?.profile ?? null;
 
   const [name, setName] = useState(profile?.name || '');
-  const [workspaceName, setWorkspaceName] = useState(profile?.workspaceName || '');
   const [profileDirty, setProfileDirty] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -9630,9 +9631,8 @@ export function AccountProfileView({
   useEffect(() => {
     if (!profileDirty && profile) {
       setName(profile.name || '');
-      setWorkspaceName(profile.workspaceName || '');
     }
-  }, [profile?.name, profile?.workspaceName, profileDirty, profile]);
+  }, [profile?.name, profileDirty, profile]);
 
   useEffect(() => {
     if (queryError) {
@@ -9650,7 +9650,6 @@ export function AccountProfileView({
         method: 'PATCH',
         body: {
           name: name.trim(),
-          ...(workspaceName.trim() ? { workspaceName: workspaceName.trim() } : {}),
         },
       });
       setData((prev) => ({ profile: { ...(prev?.profile || {}), ...res.profile } }));
@@ -9829,22 +9828,6 @@ export function AccountProfileView({
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label htmlFor="profile-workspace">
-                    {t?.profileWorkspaceLabel || 'Workspace name'}
-                  </Label>
-                  <Input
-                    id="profile-workspace"
-                    minLength={2}
-                    value={workspaceName}
-                    onChange={(e) => {
-                      setWorkspaceName(e.target.value);
-                      setProfileDirty(true);
-                    }}
-                    disabled={profile?.role !== 'owner' && profile?.role !== 'admin'}
-                  />
-                </div>
-
                 <div className="flex items-center justify-between gap-3 pt-1">
                   <Button type="submit" disabled={savingProfile}>
                     {savingProfile && <Spinner size="xs" decorative />}
@@ -9919,6 +9902,193 @@ export function AccountProfileView({
                   {savingPw ? t?.saving || 'Saving...' : t?.profileUpdatePwBtn || 'Update Password'}
                 </span>
               </Button>
+            </form>
+          </Card>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function AccountWorkspaceView({
+  appMode = 'self-hosted',
+  isPlus = false,
+  t,
+  onNavigate,
+  onWorkspaceUpdated,
+}: {
+  appMode?: 'self-hosted' | 'cloud';
+  isPlus?: boolean;
+  t?: Record<string, string>;
+  onNavigate?: (tab: string) => void;
+  onWorkspaceUpdated?: (workspace: { id: string; name: string }) => void;
+}) {
+  const {
+    data,
+    isLoading: loading,
+    isValidating,
+    error: queryError,
+    setData,
+  } = useCachedQuery<{
+    workspace: {
+      id: string;
+      name: string;
+      role: string;
+      mode: 'cloud' | 'self-hosted';
+      isPlus: boolean;
+      plan: 'free' | 'plus' | 'self-hosted';
+    };
+  }>('account/workspace', () => apiRequest('/api/account/workspace'));
+
+  const workspace = data?.workspace ?? null;
+  const [name, setName] = useState(workspace?.name || '');
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!dirty && workspace) {
+      setName(workspace.name || '');
+    }
+  }, [workspace?.name, dirty, workspace]);
+
+  useEffect(() => {
+    if (queryError) {
+      setNotice({ type: 'err', text: queryError.message });
+    }
+  }, [queryError]);
+
+  const canEdit = workspace?.role === 'owner' || workspace?.role === 'admin';
+  const effectiveMode = workspace?.mode ?? appMode;
+  const effectiveIsPlus = workspace ? workspace.isPlus : isPlus;
+  const effectivePlan =
+    workspace?.plan ?? (effectiveMode !== 'cloud' ? 'self-hosted' : effectiveIsPlus ? 'plus' : 'free');
+
+  async function handleSaveWorkspace(e: React.FormEvent) {
+    e.preventDefault();
+    if (saving || !canEdit) return;
+    setSaving(true);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{
+        workspace: {
+          id: string;
+          name: string;
+          role: string;
+          mode: 'cloud' | 'self-hosted';
+          isPlus: boolean;
+          plan: 'free' | 'plus' | 'self-hosted';
+        };
+      }>('/api/account/workspace', {
+        method: 'PATCH',
+        body: { name: name.trim() },
+      });
+      setData({ workspace: res.workspace });
+      setDirty(false);
+      onWorkspaceUpdated?.({ id: res.workspace.id, name: res.workspace.name });
+      setNotice({ type: 'ok', text: t?.workspaceSavedMsg || 'Workspace updated successfully.' });
+    } catch (err) {
+      setNotice({ type: 'err', text: (err as Error).message });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="page-enter flex-1 overflow-y-auto sidebar-scroll p-5 lg:p-6">
+      <div className="max-w-3xl mx-auto space-y-6">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-xl font-semibold text-foreground tracking-tight">
+              {t?.workspaceSettingsTitle || 'Workspace Settings'}
+            </h1>
+            <BackgroundSyncIndicator active={isValidating && !loading} label={t?.syncing} />
+          </div>
+          <p className="text-xs text-muted-foreground mt-1">
+            {t?.workspaceSettingsSubtitle ||
+              'Manage the active workspace name and view its current plan.'}
+          </p>
+        </div>
+
+        {notice && (
+          <Alert variant={notice.type === 'ok' ? 'success' : 'destructive'}>
+            <AlertDescription>{notice.text}</AlertDescription>
+          </Alert>
+        )}
+
+        {loading ? (
+          <Card className="p-5 space-y-4" aria-busy="true">
+            <Skeleton className="h-4 w-40" />
+            <Skeleton className="h-9 w-full" />
+            <Skeleton className="h-8 w-32" />
+          </Card>
+        ) : (
+          <Card className="p-5 space-y-5">
+            <div className="flex items-center justify-between gap-3 pb-4 border-b border-border">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Building2 className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <div className="text-xs text-muted-foreground">
+                    {t?.workspaceCurrentPlanLabel || 'Current plan'}
+                  </div>
+                  <div className="mt-1 flex items-center gap-2 flex-wrap">
+                    {effectivePlan === 'self-hosted' ? (
+                      <Badge variant="success">
+                        {t?.planSelfHostedBadge || 'Self-hosted'}
+                      </Badge>
+                    ) : effectivePlan === 'plus' ? (
+                      <Badge variant="default" className="gap-1">
+                        <Sparkles className="size-3" aria-hidden="true" />
+                        <span>{t?.planPlusBadge || 'Plus plan'}</span>
+                      </Badge>
+                    ) : (
+                      <Badge variant="secondary">{t?.planFreeBadge || 'Free plan'}</Badge>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {effectiveMode === 'cloud' && onNavigate && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onNavigate('account/quota')}
+                >
+                  <span>{t?.quotaViewDetails || 'View quota'}</span>
+                </Button>
+              )}
+            </div>
+
+            <form onSubmit={handleSaveWorkspace} className="space-y-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="workspace-settings-name">
+                  {t?.workspaceNameLabel || t?.profileWorkspaceLabel || 'Workspace name'}
+                </Label>
+                <Input
+                  id="workspace-settings-name"
+                  required
+                  minLength={2}
+                  maxLength={100}
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setDirty(true);
+                  }}
+                  disabled={!canEdit}
+                />
+              </div>
+
+              {canEdit && (
+                <Button type="submit" disabled={saving}>
+                  {saving && <Spinner size="xs" decorative />}
+                  <span>
+                    {saving
+                      ? t?.saving || 'Saving...'
+                      : t?.workspaceSaveBtn || 'Save Workspace'}
+                  </span>
+                </Button>
+              )}
             </form>
           </Card>
         )}

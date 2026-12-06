@@ -129,6 +129,16 @@ describe('Cloud Free Plan Quotas & Limits E2E', () => {
     const quota1 = await authedJson('tok-owner', '/api/account/quota');
     expect(quota1.status).toBe(200);
     expect(quota1.data.quota.plan).toBe('free');
+
+    const wsRes1 = await authedJson('tok-owner', '/api/account/workspace');
+    expect(wsRes1.status).toBe(200);
+    expect(wsRes1.data.workspace.plan).toBe('free');
+    const wsPatch = await authedJson('tok-owner', '/api/account/workspace', {
+      method: 'PATCH',
+      body: { name: 'Renamed Cloud Workspace' },
+    });
+    expect(wsPatch.status).toBe(200);
+    expect(wsPatch.data.workspace.name).toBe('Renamed Cloud Workspace');
     expect(quota1.data.quota.conversations).toEqual({
       used: 0,
       limit: 500,

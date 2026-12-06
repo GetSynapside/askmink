@@ -67,6 +67,7 @@ import {
   UpdateProviderKeySchema,
   UpdateTicketSchema,
   UpdateToolSchema,
+  UpdateWorkspaceSchema,
   WidgetChatRequestSchema,
   WidgetFeedbackSchema,
   WidgetHandoffSchema,
@@ -1047,6 +1048,59 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       createdAt: r.createdAt,
     };
   }
+
+  admin.get('/account/workspace', async (c) => {
+    const { workspaceId, role } = c.get('authUser');
+    const [workspaceRow, isPlus] = await Promise.all([
+      db.query.workspaces.findFirst({ where: eq(workspaces.id, workspaceId) }),
+      auth.isWorkspacePlus(workspaceId),
+    ]);
+    if (!workspaceRow) {
+      return c.json({ error: 'Workspace not found' }, 404);
+    }
+    const plan = config.appMode !== 'cloud' ? 'self-hosted' : isPlus ? 'plus' : 'free';
+    return c.json({
+      workspace: {
+        id: workspaceRow.id,
+        name: workspaceRow.name,
+        role,
+        mode: config.appMode,
+        isPlus,
+        plan,
+      },
+    });
+  });
+
+  admin.patch('/account/workspace', requireAdminOrOwner, async (c) => {
+    const { workspaceId, role } = c.get('authUser');
+    const parsed = UpdateWorkspaceSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+    }
+    const [updated, isPlus] = await Promise.all([
+      db
+        .update(workspaces)
+        .set({ name: parsed.data.name })
+        .where(eq(workspaces.id, workspaceId))
+        .returning(),
+      auth.isWorkspacePlus(workspaceId),
+    ]);
+    const workspaceRow = updated[0];
+    if (!workspaceRow) {
+      return c.json({ error: 'Workspace not found' }, 404);
+    }
+    const plan = config.appMode !== 'cloud' ? 'self-hosted' : isPlus ? 'plus' : 'free';
+    return c.json({
+      workspace: {
+        id: workspaceRow.id,
+        name: workspaceRow.name,
+        role,
+        mode: config.appMode,
+        isPlus,
+        plan,
+      },
+    });
+  });
 
   admin.get('/account/quota', async (c) => {
     const { workspaceId } = c.get('authUser');
