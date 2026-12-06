@@ -1,16 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
-  ArrowUpRight,
-  CalendarClock,
   Check,
   Copy,
-  Gauge,
   Link2,
   Plus,
   RotateCcw,
   Shield,
-  Sparkles,
   Trash2,
   UserPlus,
   Users,
@@ -20,12 +15,6 @@ import type { SupportedLanguage, WorkspaceQuotaSummary } from '@askmink/shared';
 import { apiRequest } from '@/lib/api';
 import { invalidateQueryCache, useCachedQuery } from '@/lib/query-cache';
 import {
-  formatQuotaResetInfo,
-  getQuotaTone,
-  PLUS_PRICING_URL,
-  QUOTA_LOCALES,
-} from '@/lib/quota';
-import {
   NoticeBanner,
   SortableTableHead,
   TableFilteredEmpty,
@@ -34,7 +23,7 @@ import {
   formatTimestamp,
   type SortDir,
 } from '@/components/DataTableControls';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -60,7 +49,6 @@ import {
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Progress } from '@/components/ui/progress';
 import {
   Select,
   SelectContent,
@@ -113,7 +101,6 @@ export function TeamView({
   isPlus = false,
   lang = 'en',
   t,
-  onNavigate,
 }: {
   currentUser: { userId: string; workspaceId?: string; role: string; workspaceName?: string };
   appMode?: 'self-hosted' | 'cloud';
@@ -165,16 +152,7 @@ export function TeamView({
     : (quota?.team.pendingInvitations ?? 0);
   const usedTeamSlots = members.length + activePendingInvites;
   const teamLimit = isFreeCloud ? (quota?.team.limit ?? 3) : null;
-  const teamRemaining = teamLimit !== null ? Math.max(0, teamLimit - usedTeamSlots) : null;
   const teamAtLimit = teamLimit !== null && usedTeamSlots >= teamLimit;
-  const teamTone = getQuotaTone(usedTeamSlots, teamLimit);
-
-  const convUsed = quota?.conversations.used ?? 0;
-  const convLimit = isFreeCloud ? (quota?.conversations.limit ?? 500) : null;
-  const convTone = getQuotaTone(convUsed, convLimit);
-  const resetInfo = quota?.period.resetsAt
-    ? formatQuotaResetInfo(quota.period.resetsAt, QUOTA_LOCALES[lang] || locale, t)
-    : null;
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Invite modal state
@@ -505,121 +483,6 @@ export function TeamView({
           onDismiss={() => setNotice(null)}
           dismissLabel={t.closeNotice}
         />
-
-        {isFreeCloud && !loading && (
-          <Card className="p-4 space-y-3.5">
-            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex items-center gap-2">
-                  <Gauge className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
-                  <h2 className="text-sm font-semibold text-foreground">
-                    {t.quotaFreeLimitsTitle || 'Free plan limits (Cloud)'}
-                  </h2>
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {t.quotaFreeLimitsDesc ||
-                    'This workspace is on the Free Cloud plan, limited to 3 team users and 500 monthly conversations per workspace (plus 50 knowledge sources).'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {onNavigate && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => onNavigate('account/quota')}
-                  >
-                    <span>{t.quotaViewDetails || 'View quota'}</span>
-                  </Button>
-                )}
-                <Button asChild size="sm">
-                  <a href={PLUS_PRICING_URL} target="_blank" rel="noopener noreferrer">
-                    <Sparkles className="size-3.5" aria-hidden="true" />
-                    <span>{t.quotaUpgradePlusBtn || 'Upgrade to Plus'}</span>
-                    <ArrowUpRight className="size-3.5" aria-hidden="true" />
-                  </a>
-                </Button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-border bg-muted/30 p-3.5 space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-medium text-foreground">
-                    {t.quotaTeamTitle || 'Team users'}
-                  </span>
-                  <span className="font-semibold text-foreground tabular-nums">
-                    {usedTeamSlots} / {teamLimit}
-                  </span>
-                </div>
-                <Progress
-                  value={teamTone.pct}
-                  className={teamTone.trackClass}
-                  indicatorClassName={teamTone.indicatorClass}
-                  aria-label={t.quotaTeamTitle || 'Team users'}
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                  <span>
-                    {(t.quotaTeamBreakdown || '{members} active · {pending} pending invites')
-                      .replace('{members}', String(members.length))
-                      .replace('{pending}', String(activePendingInvites))}
-                  </span>
-                  <span className="tabular-nums">
-                    {(t.quotaTeamSeatsLeft || '{remaining} seats available').replace(
-                      '{remaining}',
-                      String(teamRemaining ?? 0)
-                    )}
-                  </span>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-border bg-muted/30 p-3.5 space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-medium text-foreground">
-                    {t.quotaMonthlyConversationsWorkspace || 'Workspace monthly conversations'}
-                  </span>
-                  <span className="font-semibold text-foreground tabular-nums">
-                    {convUsed.toLocaleString(locale)} / {(convLimit ?? 500).toLocaleString(locale)}
-                  </span>
-                </div>
-                <Progress
-                  value={convTone.pct}
-                  className={convTone.trackClass}
-                  indicatorClassName={convTone.indicatorClass}
-                  aria-label={
-                    t.quotaMonthlyConversationsWorkspace || 'Workspace monthly conversations'
-                  }
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                  <span>
-                    {t.quotaExcludesPlayground || 'Per workspace · Playground tests do not count'}
-                  </span>
-                  {resetInfo && (
-                    <span className="inline-flex items-center gap-1">
-                      <CalendarClock className="size-3 shrink-0" aria-hidden="true" />
-                      <span>
-                        {t.quotaResetsOn || 'Resets on'} {resetInfo.dateLabel}
-                      </span>
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {teamAtLimit && canManage && (
-              <Alert variant="warning">
-                <AlertTriangle className="size-4" aria-hidden="true" />
-                <AlertTitle className="text-xs font-semibold">
-                  {t.quotaTeamTitle || 'Team users'} ({usedTeamSlots}/{teamLimit})
-                </AlertTitle>
-                <AlertDescription className="text-xs">
-                  {t.teamSeatLimitReached ||
-                    'Free plan limit of 3 team users reached. Revoke a pending invitation, remove a member, or upgrade to Plus to add more users.'}
-                </AlertDescription>
-              </Alert>
-            )}
-          </Card>
-        )}
 
         {/* Members Table */}
         <Card className="overflow-hidden">
