@@ -81,13 +81,13 @@ CREATE INDEX IF NOT EXISTS idx_provider_keys_workspace ON provider_keys(workspac
 ALTER TABLE workspaces
   ADD COLUMN IF NOT EXISTS chat_provider_key_id UUID REFERENCES provider_keys(id) ON DELETE SET NULL;
 ALTER TABLE workspaces
-  ADD COLUMN IF NOT EXISTS chat_model TEXT NOT NULL DEFAULT 'tencent/hy4-flash';
+  ADD COLUMN IF NOT EXISTS chat_model TEXT NOT NULL DEFAULT '';
 ALTER TABLE workspaces
   ADD COLUMN IF NOT EXISTS chat_reasoning_effort TEXT;
 ALTER TABLE workspaces
   ADD COLUMN IF NOT EXISTS embedding_provider_key_id UUID REFERENCES provider_keys(id) ON DELETE SET NULL;
 ALTER TABLE workspaces
-  ADD COLUMN IF NOT EXISTS embedding_model TEXT NOT NULL DEFAULT 'alibaba/qwen3-embedding-0.6b';
+  ADD COLUMN IF NOT EXISTS embedding_model TEXT NOT NULL DEFAULT '';
 ALTER TABLE workspaces
   ADD COLUMN IF NOT EXISTS allowed_domains JSONB NOT NULL DEFAULT '[]'::jsonb;
 
@@ -103,9 +103,9 @@ CREATE TABLE IF NOT EXISTS agents (
   allowed_domains JSONB NOT NULL DEFAULT '[]'::jsonb,
   widget_jwt_secret_encrypted TEXT NOT NULL,
   chat_provider_key_id UUID REFERENCES provider_keys(id) ON DELETE SET NULL,
-  chat_model TEXT NOT NULL DEFAULT 'tencent/hy4-flash',
+  chat_model TEXT NOT NULL DEFAULT '',
   embedding_provider_key_id UUID REFERENCES provider_keys(id) ON DELETE SET NULL,
-  embedding_model TEXT NOT NULL DEFAULT 'alibaba/qwen3-embedding-0.6b',
+  embedding_model TEXT NOT NULL DEFAULT '',
   embedding_dimensions INTEGER,
   max_messages_per_conversation INTEGER NOT NULL DEFAULT 50,
   show_branding BOOLEAN NOT NULL DEFAULT TRUE,
@@ -448,6 +448,15 @@ CREATE TABLE IF NOT EXISTS api_keys (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_api_keys_workspace ON api_keys(workspace_id);
+
+ALTER TABLE workspaces ALTER COLUMN chat_model SET DEFAULT '';
+ALTER TABLE workspaces ALTER COLUMN embedding_model SET DEFAULT '';
+ALTER TABLE agents ALTER COLUMN chat_model SET DEFAULT '';
+ALTER TABLE agents ALTER COLUMN embedding_model SET DEFAULT '';
+UPDATE workspaces SET chat_model = '' WHERE chat_provider_key_id IS NULL AND chat_model = 'tencent/hy4-flash';
+UPDATE workspaces SET embedding_model = '' WHERE embedding_provider_key_id IS NULL AND embedding_model = 'alibaba/qwen3-embedding-0.6b';
+UPDATE agents SET chat_model = '' WHERE chat_provider_key_id IS NULL AND chat_model = 'tencent/hy4-flash';
+UPDATE agents SET embedding_model = '' WHERE embedding_provider_key_id IS NULL AND embedding_model = 'alibaba/qwen3-embedding-0.6b';
 `;
 
 export async function runMigrations(pool: Pool): Promise<void> {

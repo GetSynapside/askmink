@@ -991,10 +991,12 @@ export function KnowledgeView({
   agent,
   lang = 'en',
   t,
+  onNavigate,
 }: {
   agent: any;
   lang?: SupportedLanguage;
   t?: Record<string, string>;
+  onNavigate?: (tab: string) => void;
 }) {
   const locale = VIEW_LOCALES[lang] || 'en-US';
   const kbQueryKey = `agents/${agent.id}/knowledge?summary=1`;
@@ -1007,6 +1009,19 @@ export function KnowledgeView({
   } = useCachedQuery<{ items: any[] }>(kbQueryKey, () =>
     apiRequest<{ items: any[] }>(`/api/agents/${agent.id}/knowledge?summary=1`)
   );
+  const { data: aiSettingsData, isLoading: aiSettingsLoading } = useCachedQuery<any>(
+    'account/ai-settings',
+    () => apiRequest<any>('/api/account/ai-settings')
+  );
+  const hasEmbeddingKey = Boolean(
+    agent.embeddingProviderKeyId || aiSettingsData?.settings?.embeddingProviderKeyId
+  );
+  const hasEmbeddingModel = Boolean(
+    agent.embeddingModel || aiSettingsData?.settings?.embeddingModel
+  );
+  const mockEmbeddingEnabled = Boolean(aiSettingsData?.settings?.mockProviderEnabled);
+  const canIndexKnowledge = mockEmbeddingEnabled || (hasEmbeddingKey && hasEmbeddingModel);
+  const showMissingEmbeddingAlert = !aiSettingsLoading && !canIndexKnowledge;
   const items = kbData?.items || [];
   const [notice, setNotice] = useState<{ type: 'info' | 'ok' | 'err'; text: string } | null>(null);
 
@@ -1175,6 +1190,7 @@ export function KnowledgeView({
   }, [items, searchQuery, typeFilter, statusFilter, sortField, sortDir, collator, t]);
 
   function openCreateModal(initialMode: KnowledgeCreateMode = 'file') {
+    if (!canIndexKnowledge) return;
     setCreateMode(initialMode);
     setCreateError(null);
     setCreateOpen(true);
@@ -1425,12 +1441,56 @@ export function KnowledgeView({
               active={isValidating && !isLoading && pendingCount === 0}
               label={t?.syncing}
             />
-            <Button type="button" onClick={() => openCreateModal('file')}>
+            <Button
+              type="button"
+              disabled={!canIndexKnowledge}
+              title={
+                !canIndexKnowledge
+                  ? t?.knowledgeMissingEmbeddingTitle || 'Embedding provider & model required'
+                  : undefined
+              }
+              onClick={() => openCreateModal('file')}
+            >
               <Plus className="size-3.5" aria-hidden="true" />
               <span>{t?.knowledgeNewBtn || 'Add source'}</span>
             </Button>
           </div>
         </div>
+
+        {showMissingEmbeddingAlert && (
+          <Alert
+            variant="warning"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertCircle
+                className="size-4 text-amber-700 shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <div className="space-y-0.5 min-w-0">
+                <AlertTitle className="text-xs font-semibold text-amber-950">
+                  {t?.knowledgeMissingEmbeddingTitle || 'Embedding provider & model required'}
+                </AlertTitle>
+                <AlertDescription className="text-xs text-amber-900">
+                  {t?.knowledgeMissingEmbeddingDesc ||
+                    'Configure an Embedding BYOK key and model in Account Settings before adding or indexing knowledge sources.'}
+                </AlertDescription>
+              </div>
+            </div>
+            {onNavigate && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onNavigate('account/byok/embedding')}
+                className="shrink-0 bg-white border-amber-300 text-amber-950 hover:bg-amber-100/70"
+              >
+                <KeyRound className="size-3.5" aria-hidden="true" />
+                <span>{t?.knowledgeConfigureEmbeddingBtn || 'Configure Embedding'}</span>
+              </Button>
+            )}
+          </Alert>
+        )}
 
         {notice && (
           <Alert
@@ -1784,11 +1844,25 @@ export function KnowledgeView({
                     'Upload a PDF/Markdown file, crawl a URL, or add manual text to train your agent.'}
                 </p>
               </div>
-              <div>
-                <Button type="button" onClick={() => openCreateModal('file')}>
-                  <Plus className="size-3.5" aria-hidden="true" />
-                  <span>{t?.knowledgeNewBtn || 'Add source'}</span>
-                </Button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {!canIndexKnowledge && onNavigate ? (
+                  <Button
+                    type="button"
+                    onClick={() => onNavigate('account/byok/embedding')}
+                  >
+                    <KeyRound className="size-3.5" aria-hidden="true" />
+                    <span>{t?.knowledgeConfigureEmbeddingBtn || 'Configure Embedding'}</span>
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    disabled={!canIndexKnowledge}
+                    onClick={() => openCreateModal('file')}
+                  >
+                    <Plus className="size-3.5" aria-hidden="true" />
+                    <span>{t?.knowledgeNewBtn || 'Add source'}</span>
+                  </Button>
+                )}
               </div>
             </div>
           ) : filteredAndSortedItems.length === 0 ? (
@@ -2004,8 +2078,13 @@ export function KnowledgeView({
                                 type="button"
                                 variant="ghost"
                                 size="icon-sm"
-                                title={t?.knowledgeResyncBtn || 'Re-sync now'}
-                                disabled={resyncingId === s.id}
+                                title={
+                                  !canIndexKnowledge
+                                    ? t?.knowledgeMissingEmbeddingTitle ||
+                                      'Embedding provider & model required'
+                                    : t?.knowledgeResyncBtn || 'Re-sync now'
+                                }
+                                disabled={!canIndexKnowledge || resyncingId === s.id}
                                 onClick={async () => {
                                   setResyncingId(s.id);
                                   try {
@@ -7550,20 +7629,13 @@ export function WebhooksView({
   );
 }
 
-const PROVIDER_DEFAULT_MODELS: Record<
-  string,
-  { chat?: string; embedding?: string; baseUrl?: string }
-> = {
-  'vercel-ai-gateway': {
-    chat: 'tencent/hy4-flash',
-    embedding: 'alibaba/qwen3-embedding-0.6b',
-    baseUrl: 'https://ai-gateway.vercel.sh/v1',
-  },
-  openai: { chat: 'gpt-4o-mini', embedding: 'text-embedding-3-small', baseUrl: '' },
-  anthropic: { chat: 'claude-sonnet-4-20250514', baseUrl: '' },
-  google: { chat: 'gemini-2.5-flash', embedding: 'text-embedding-004', baseUrl: '' },
-  openrouter: { chat: 'openai/gpt-4o-mini', baseUrl: 'https://openrouter.ai/api/v1' },
-  'openai-compatible': { chat: '', embedding: '', baseUrl: '' },
+const PROVIDER_DEFAULT_MODELS: Record<string, { baseUrl?: string }> = {
+  'vercel-ai-gateway': { baseUrl: 'https://ai-gateway.vercel.sh/v1' },
+  openai: { baseUrl: '' },
+  anthropic: { baseUrl: '' },
+  google: { baseUrl: '' },
+  openrouter: { baseUrl: 'https://openrouter.ai/api/v1' },
+  'openai-compatible': { baseUrl: '' },
 };
 
 const CHAT_PROVIDER_OPTIONS = [
@@ -7837,6 +7909,8 @@ function ByokPurposeSection({
   onMutateOptimistic,
   onBackgroundSync,
   onNotify,
+  pendingAddModelKeyId,
+  onConsumePendingAddModel,
 }: {
   purpose: 'chat' | 'embedding';
   settings: any;
@@ -7849,6 +7923,8 @@ function ByokPurposeSection({
   ) => ByokAiSettingsPayload | undefined;
   onBackgroundSync: (syncAgents?: boolean) => Promise<void>;
   onNotify: (notice: { type: 'ok' | 'err' | 'info'; text: string }) => void;
+  pendingAddModelKeyId?: string | null;
+  onConsumePendingAddModel?: () => void;
 }) {
   const isChat = purpose === 'chat';
   const activeKeyId = isChat
@@ -7861,6 +7937,14 @@ function ByokPurposeSection({
   const [syncingTokens, setSyncingTokens] = useState<Record<string, boolean>>({});
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [addingModelForKeyId, setAddingModelForKeyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (pendingAddModelKeyId && keys.some((k) => k.id === pendingAddModelKeyId)) {
+      setExpandedKeys((prev) => ({ ...prev, [pendingAddModelKeyId]: true }));
+      setAddingModelForKeyId(pendingAddModelKeyId);
+      onConsumePendingAddModel?.();
+    }
+  }, [pendingAddModelKeyId, keys, onConsumePendingAddModel]);
   const [editingKey, setEditingKey] = useState<any | null>(null);
   const [keyPendingDelete, setKeyPendingDelete] = useState<any | null>(null);
   const [confirmEmbeddingSwitch, setConfirmEmbeddingSwitch] = useState<{
@@ -8025,8 +8109,11 @@ function ByokPurposeSection({
           ? [keyItem.defaultModel]
           : [];
     const nextModels = Array.from(new Set([...current, newModelId]));
-    const shouldAutoActivateEmbedding = !isChat && (!activeKeyId || !hasAnyExistingEmbeddingModels);
-    const shouldAutoActivateChat = isChat && !activeKeyId;
+    const shouldAutoActivateEmbedding =
+      !isChat &&
+      (!activeKeyId || !hasAnyExistingEmbeddingModels || (activeKeyId === keyItem.id && !activeModel));
+    const shouldAutoActivateChat =
+      isChat && (!activeKeyId || (activeKeyId === keyItem.id && !activeModel));
     const syncToken = `${keyItem.id}:${newModelId}`;
 
     // Optimistic update: card & model appear instantly before server returns
@@ -8958,6 +9045,7 @@ export function SettingsByokView({
 
   const [notice, setNotice] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
   const [modalPurpose, setModalPurpose] = useState<'chat' | 'embedding' | null>(null);
+  const [pendingAddModelKeyId, setPendingAddModelKeyId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!notice || notice.type === 'err') return;
@@ -9006,6 +9094,7 @@ export function SettingsByokView({
         : base.settings;
       return { settings: nextSettings, keys: nextKeys };
     });
+    setPendingAddModelKeyId(item.id);
     void handleBackgroundSync(true);
   }
 
@@ -9102,6 +9191,8 @@ export function SettingsByokView({
                 onMutateOptimistic={handleMutateOptimistic}
                 onBackgroundSync={handleBackgroundSync}
                 onNotify={setNotice}
+                pendingAddModelKeyId={pendingAddModelKeyId}
+                onConsumePendingAddModel={() => setPendingAddModelKeyId(null)}
               />
             </TabsContent>
 
@@ -9116,6 +9207,8 @@ export function SettingsByokView({
                 onMutateOptimistic={handleMutateOptimistic}
                 onBackgroundSync={handleBackgroundSync}
                 onNotify={setNotice}
+                pendingAddModelKeyId={pendingAddModelKeyId}
+                onConsumePendingAddModel={() => setPendingAddModelKeyId(null)}
               />
             </TabsContent>
           </Tabs>

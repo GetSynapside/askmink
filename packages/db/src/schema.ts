@@ -64,13 +64,13 @@ export const workspaces = pgTable('workspaces', {
   chatProviderKeyId: uuid('chat_provider_key_id').references((): AnyPgColumn => providerKeys.id, {
     onDelete: 'set null',
   }),
-  chatModel: text('chat_model').notNull().default('tencent/hy4-flash'),
+  chatModel: text('chat_model').notNull().default(''),
   chatReasoningEffort: text('chat_reasoning_effort'),
   embeddingProviderKeyId: uuid('embedding_provider_key_id').references(
     (): AnyPgColumn => providerKeys.id,
     { onDelete: 'set null' }
   ),
-  embeddingModel: text('embedding_model').notNull().default('alibaba/qwen3-embedding-0.6b'),
+  embeddingModel: text('embedding_model').notNull().default(''),
   allowedDomains: jsonb('allowed_domains').$type<string[]>().notNull().default([]),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -154,12 +154,12 @@ export const agents = pgTable('agents', {
   chatProviderKeyId: uuid('chat_provider_key_id').references(() => providerKeys.id, {
     onDelete: 'set null',
   }),
-  chatModel: text('chat_model').notNull().default('tencent/hy4-flash'),
+  chatModel: text('chat_model').notNull().default(''),
   chatReasoningEffort: text('chat_reasoning_effort'),
   embeddingProviderKeyId: uuid('embedding_provider_key_id').references(() => providerKeys.id, {
     onDelete: 'set null',
   }),
-  embeddingModel: text('embedding_model').notNull().default('alibaba/qwen3-embedding-0.6b'),
+  embeddingModel: text('embedding_model').notNull().default(''),
   embeddingDimensions: integer('embedding_dimensions'),
   maxMessagesPerConversation: integer('max_messages_per_conversation').notNull().default(50),
   requireSignedSession: boolean('require_signed_session').notNull().default(false),

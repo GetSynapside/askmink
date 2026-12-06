@@ -57,8 +57,8 @@ export interface AppConfig {
   uploadDir: string;
   aiGatewayApiKey?: string;
   aiGatewayBaseUrl: string;
-  defaultChatModel: string;
-  defaultEmbeddingModel: string;
+  defaultChatModel?: string;
+  defaultEmbeddingModel?: string;
   smtp?: {
     host: string;
     port: number;
@@ -121,8 +121,8 @@ export function loadConfig(): AppConfig {
     uploadDir: path.resolve(process.env.UPLOAD_DIR ?? path.resolve(process.cwd(), '../../data/uploads')),
     aiGatewayApiKey: process.env.AI_GATEWAY_API_KEY || undefined,
     aiGatewayBaseUrl: process.env.AI_GATEWAY_BASE_URL || 'https://ai-gateway.vercel.sh/v1',
-    defaultChatModel: process.env.DEFAULT_CHAT_MODEL || 'tencent/hy4-flash',
-    defaultEmbeddingModel: process.env.DEFAULT_EMBEDDING_MODEL || 'alibaba/qwen3-embedding-0.6b',
+    defaultChatModel: process.env.DEFAULT_CHAT_MODEL || undefined,
+    defaultEmbeddingModel: process.env.DEFAULT_EMBEDDING_MODEL || undefined,
     smtp: process.env.SMTP_HOST
       ? {
           host: process.env.SMTP_HOST,

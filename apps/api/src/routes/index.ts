@@ -276,8 +276,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       status: 'ok',
       mode: config.appMode,
       defaults: {
-        chatModel: config.defaultChatModel,
-        embeddingModel: config.defaultEmbeddingModel,
+        chatModel: config.defaultChatModel ?? null,
+        embeddingModel: config.defaultEmbeddingModel ?? null,
         gatewayConfigured: false,
       },
     });
@@ -1144,13 +1144,14 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({
       settings: {
         chatProviderKeyId: workspace?.chatProviderKeyId ?? null,
-        chatModel: workspace?.chatModel ?? config.defaultChatModel,
+        chatModel: workspace?.chatModel || config.defaultChatModel || '',
         chatReasoningEffort: workspace?.chatReasoningEffort ?? null,
         embeddingProviderKeyId: workspace?.embeddingProviderKeyId ?? null,
-        embeddingModel: workspace?.embeddingModel ?? config.defaultEmbeddingModel,
+        embeddingModel: workspace?.embeddingModel || config.defaultEmbeddingModel || '',
         gatewayConfigured: false,
-        defaultChatModel: config.defaultChatModel,
-        defaultEmbeddingModel: config.defaultEmbeddingModel,
+        mockProviderEnabled: config.allowMockProvider,
+        defaultChatModel: config.defaultChatModel ?? null,
+        defaultEmbeddingModel: config.defaultEmbeddingModel ?? null,
       },
       // NEVER return encryptedApiKey or plaintext apiKey
       keys: rows.map(sanitizeProviderKey),
@@ -1262,8 +1263,9 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
         embeddingProviderKeyId: updated.embeddingProviderKeyId ?? null,
         embeddingModel: updated.embeddingModel,
         gatewayConfigured: false,
-        defaultChatModel: config.defaultChatModel,
-        defaultEmbeddingModel: config.defaultEmbeddingModel,
+        mockProviderEnabled: config.allowMockProvider,
+        defaultChatModel: config.defaultChatModel ?? null,
+        defaultEmbeddingModel: config.defaultEmbeddingModel ?? null,
       },
     });
   });
@@ -1634,12 +1636,13 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
         allowedDomains: resolvedDomains,
         chatProviderKeyId: parsed.data.chatProviderKeyId ?? null,
         embeddingProviderKeyId: parsed.data.embeddingProviderKeyId ?? null,
-        chatModel: parsed.data.chatModel ?? workspace?.chatModel ?? config.defaultChatModel,
+        chatModel: parsed.data.chatModel ?? (workspace?.chatModel || config.defaultChatModel || ''),
         chatReasoningEffort:
           parsed.data.chatReasoningEffort ??
           (parsed.data.chatProviderKeyId ? null : (workspace?.chatReasoningEffort ?? null)),
         embeddingModel:
-          parsed.data.embeddingModel ?? workspace?.embeddingModel ?? config.defaultEmbeddingModel,
+          parsed.data.embeddingModel ??
+          (workspace?.embeddingModel || config.defaultEmbeddingModel || ''),
         widgetJwtSecretEncrypted: crypto.encrypt(widgetJwtSecret),
       })
       .returning();
@@ -1939,10 +1942,24 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return null;
   }
 
+  async function ensureEmbeddingConfigured(agentId: string): Promise<string | null> {
+    try {
+      await jobs.resolveEmbeddingCredentials(agentId);
+      return null;
+    } catch (err) {
+      return (
+        (err as Error).message ||
+        'No embedding provider key configured. Add an Embedding BYOK key in Account Settings.'
+      );
+    }
+  }
+
   admin.post('/agents/:agentId/knowledge/text', async (c) => {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
     if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const embErr = await ensureEmbeddingConfigured(agentId);
+    if (embErr) return c.json({ error: embErr }, 400);
     const limitErr = await assertKnowledgeLimit(workspaceId);
     if (limitErr) return c.json({ error: limitErr }, 403);
     const parsed = CreateKnowledgeTextSchema.safeParse(await c.req.json().catch(() => null));
@@ -1969,6 +1986,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
     if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const embErr = await ensureEmbeddingConfigured(agentId);
+    if (embErr) return c.json({ error: embErr }, 400);
     const limitErr = await assertKnowledgeLimit(workspaceId);
     if (limitErr) return c.json({ error: limitErr }, 403);
     const parsed = CreateKnowledgeUrlSchema.safeParse(await c.req.json().catch(() => null));
@@ -2002,6 +2021,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
     if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const embErr = await ensureEmbeddingConfigured(agentId);
+    if (embErr) return c.json({ error: embErr }, 400);
     const limitErr = await assertKnowledgeLimit(workspaceId);
     if (limitErr) return c.json({ error: limitErr }, 403);
 
@@ -2092,6 +2113,11 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       nextRawContent !== existing.rawContent ||
       nextSourceUrl !== existing.sourceUrl;
 
+    if (needsReingest) {
+      const embErr = await ensureEmbeddingConfigured(agentId);
+      if (embErr) return c.json({ error: embErr }, 400);
+    }
+
     const updateSet: Partial<typeof knowledgeSources.$inferInsert> = {
       updatedAt: new Date(),
     };
@@ -2149,6 +2175,9 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       ),
     });
     if (!existing) return c.json({ error: 'Source not found' }, 404);
+
+    const embErr = await ensureEmbeddingConfigured(agentId);
+    if (embErr) return c.json({ error: embErr }, 400);
 
     const [updated] = await db
       .update(knowledgeSources)

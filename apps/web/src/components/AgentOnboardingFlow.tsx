@@ -8,7 +8,6 @@ import {
 } from '@askmink/shared';
 import { apiRequest } from '@/lib/api';
 import { AskminkLogo } from '@/components/AskminkLogo';
-import { getAgentTemplates, type AgentTemplateId } from '@/lib/workflow';
 import { cn } from '@/lib/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -51,7 +50,6 @@ export function AgentOnboardingFlow({
   const [description, setDescription] = useState('');
   const [agentLang, setAgentLang] = useState<SupportedLanguage>(lang);
   const [langTouched, setLangTouched] = useState(false);
-  const [goal, setGoal] = useState<AgentTemplateId>('custom');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
   const [nameInvalid, setNameInvalid] = useState(false);
@@ -65,7 +63,6 @@ export function AgentOnboardingFlow({
     setDescription('');
     setAgentLang(lang);
     setLangTouched(false);
-    setGoal('custom');
     setError('');
     setNameInvalid(false);
   }, [isVisible]);
@@ -92,15 +89,8 @@ export function AgentOnboardingFlow({
     setError('');
     setNameInvalid(false);
 
-    const selectedTemplate = getAgentTemplates(agentLang).find((tpl) => tpl.id === goal);
-    const systemPrompt =
-      goal === 'custom'
-        ? DEFAULT_SYSTEM_PROMPTS_BY_LANG[agentLang]
-        : selectedTemplate?.systemPrompt || DEFAULT_SYSTEM_PROMPTS_BY_LANG[agentLang];
-    const welcomeMessage =
-      goal === 'custom'
-        ? DEFAULT_WELCOME_BY_LANG[agentLang]
-        : selectedTemplate?.welcomeMessage || DEFAULT_WELCOME_BY_LANG[agentLang];
+    const systemPrompt = DEFAULT_SYSTEM_PROMPTS_BY_LANG[agentLang];
+    const welcomeMessage = DEFAULT_WELCOME_BY_LANG[agentLang];
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const allowedDomains = Array.from(
       new Set([origin, ...DEFAULT_ALLOWED_DOMAINS].filter(Boolean))
@@ -162,6 +152,24 @@ export function AgentOnboardingFlow({
       </div>
 
       <div className="space-y-1.5">
+        <Label htmlFor="onb-agent-desc" className="flex items-center gap-1.5">
+          <span>{t.agentDescLabel}</span>
+          <span className="text-xs font-normal text-muted-foreground">
+            ({t.onboardingDescOptional || 'optional'})
+          </span>
+        </Label>
+        <Textarea
+          id="onb-agent-desc"
+          name="agent_description"
+          rows={3}
+          maxLength={500}
+          placeholder={t.onboardingDescPh || 'Briefly note what this agent will handle...'}
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+        />
+      </div>
+
+      <div className="space-y-1.5">
         <Label id="onb-agent-lang-label">{t.onboardingAgentLangLabel}</Label>
         <div
           className="grid grid-cols-3 gap-2"
@@ -197,60 +205,6 @@ export function AgentOnboardingFlow({
             );
           })}
         </div>
-      </div>
-
-      <div className="space-y-1.5">
-        <Label id="onb-agent-goal-label">{t.onboardingGoalLabel}</Label>
-        <div
-          className="grid grid-cols-2 gap-2"
-          role="group"
-          aria-labelledby="onb-agent-goal-label"
-        >
-          {(
-            [
-              { id: 'custom' as const, label: t.onboardingGoalCustom },
-              { id: 'sales' as const, label: t.onboardingGoalSales },
-              { id: 'support' as const, label: t.onboardingGoalSupport },
-              { id: 'booking' as const, label: t.onboardingGoalBooking },
-            ]
-          ).map((opt) => {
-            const active = goal === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setGoal(opt.id)}
-                className={cn(
-                  'px-3 py-2 rounded-lg border text-xs transition text-left cursor-pointer leading-snug',
-                  active
-                    ? 'border-primary bg-primary/5 text-foreground font-semibold'
-                    : 'border-border bg-background text-muted-foreground hover:border-foreground/30 hover:text-foreground'
-                )}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="space-y-1.5">
-        <Label htmlFor="onb-agent-desc" className="flex items-center gap-1.5">
-          <span>{t.agentDescLabel}</span>
-          <span className="text-xs font-normal text-muted-foreground">
-            ({t.onboardingDescOptional || 'optional'})
-          </span>
-        </Label>
-        <Textarea
-          id="onb-agent-desc"
-          name="agent_description"
-          rows={3}
-          maxLength={500}
-          placeholder={t.onboardingDescPh || 'Briefly note what this agent will handle...'}
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-        />
       </div>
 
       <div className="flex items-center justify-end gap-2 pt-1">

@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowRight,
   Bot,
   CalendarCheck,
   CheckCircle2,
@@ -8,6 +9,7 @@ import {
   Code2,
   ExternalLink,
   FileText,
+  KeyRound,
   RotateCcw,
   Send,
   ShieldAlert,
@@ -30,6 +32,7 @@ interface PlaygroundViewProps {
   agent: any;
   lang?: SupportedLanguage;
   t?: Record<string, string>;
+  onNavigate?: (tab: string) => void;
 }
 
 const COPY: Record<
@@ -55,6 +58,7 @@ const COPY: Record<
     toolCalls: string;
     noToolCalls: string;
     confirmExecute: string;
+    configureChatByok: string;
     starters: string[];
   }
 > = {
@@ -81,6 +85,7 @@ const COPY: Record<
     toolCalls: 'Tool Calls',
     noToolCalls: 'No tools were invoked in this turn.',
     confirmExecute: 'Confirm & Execute',
+    configureChatByok: 'Configure Chat Provider & Model',
     starters: [
       'What plans and pricing do you offer?',
       'Can I schedule a quick demo?',
@@ -111,6 +116,7 @@ const COPY: Record<
     toolCalls: 'Chamadas de Ferramentas',
     noToolCalls: 'Nenhuma ferramenta foi acionada neste turno.',
     confirmExecute: 'Confirmar e Executar',
+    configureChatByok: 'Configurar Provedor e Modelo de Chat',
     starters: [
       'Quais planos e preços vocês oferecem?',
       'Posso agendar uma demonstração rápida?',
@@ -141,6 +147,7 @@ const COPY: Record<
     toolCalls: 'Llamadas de Herramientas',
     noToolCalls: 'No se invocaron herramientas en este turno.',
     confirmExecute: 'Confirmar y Ejecutar',
+    configureChatByok: 'Configurar Proveedor y Modelo de Chat',
     starters: [
       '¿Qué planes y precios ofrecen?',
       '¿Puedo agendar una demostración rápida?',
@@ -377,6 +384,14 @@ function PlaygroundCardItem({
   );
 }
 
+function isMissingChatConfigError(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('no chat ai provider key configured') ||
+    lower.includes('no chat model configured')
+  );
+}
+
 const PlaygroundMessageItem = memo(function PlaygroundMessageItem({
   m,
   primaryColor,
@@ -384,13 +399,15 @@ const PlaygroundMessageItem = memo(function PlaygroundMessageItem({
   t,
   loading,
   onConfirmCard,
+  onNavigate,
 }: {
   m: any;
   primaryColor: string;
-  ui: { confirmExecute: string };
+  ui: { confirmExecute: string; configureChatByok: string };
   t?: Record<string, string>;
   loading: boolean;
   onConfirmCard: (card: any) => void;
+  onNavigate?: (tab: string) => void;
 }) {
   const citations = useMemo(() => dedupeCitations(m.citations), [m.citations]);
   const cards = useMemo(() => dedupeCards(m.cards), [m.cards]);
@@ -419,6 +436,23 @@ const PlaygroundMessageItem = memo(function PlaygroundMessageItem({
           <div className="whitespace-pre-wrap break-words">{m.text}</div>
         ) : (
           <SafeMarkdown content={m.text} />
+        )}
+
+        {m.actionTab && onNavigate && (
+          <div className="mt-2.5 pt-2.5 border-t border-border/70">
+            <a
+              href={`/${m.actionTab}`}
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate(m.actionTab);
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline transition"
+            >
+              <KeyRound className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{ui.configureChatByok}</span>
+              <ArrowRight className="size-3 shrink-0" aria-hidden="true" />
+            </a>
+          </div>
         )}
 
         {citations.length > 0 && (
@@ -461,7 +495,7 @@ const PlaygroundMessageItem = memo(function PlaygroundMessageItem({
   );
 });
 
-export function PlaygroundView({ agent, lang = 'en', t }: PlaygroundViewProps) {
+export function PlaygroundView({ agent, lang = 'en', t, onNavigate }: PlaygroundViewProps) {
   const ui = COPY[lang] || COPY.en;
   const language: SupportedLanguage = (agent.defaultLanguage as SupportedLanguage) || lang || 'en';
   const [input, setInput] = useState('');
@@ -507,9 +541,14 @@ export function PlaygroundView({ agent, lang = 'en', t }: PlaygroundViewProps) {
         },
       ]);
     } catch (err) {
+      const errMsg = (err as Error).message;
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', text: `Error: ${(err as Error).message}` },
+        {
+          role: 'assistant',
+          text: `Error: ${errMsg}`,
+          actionTab: isMissingChatConfigError(errMsg) ? 'account/byok/chat' : undefined,
+        },
       ]);
     } finally {
       setLoading(false);
@@ -615,6 +654,7 @@ export function PlaygroundView({ agent, lang = 'en', t }: PlaygroundViewProps) {
                 t={t}
                 loading={loading}
                 onConfirmCard={handleConfirmCard}
+                onNavigate={onNavigate}
               />
             ))}
 

@@ -64,8 +64,6 @@ export const WEBHOOK_EVENTS = [
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
 
 export const DEFAULT_MODELS = {
-  chat: 'tencent/hy4-flash',
-  embedding: 'alibaba/qwen3-embedding-0.6b',
   gatewayBaseUrl: 'https://ai-gateway.vercel.sh/v1',
 } as const;
 

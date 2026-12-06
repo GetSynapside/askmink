@@ -118,7 +118,9 @@ export function OverviewView({
   const behaviorDone =
     behaviorEdited || (trimmedPrompt.length > 0 && !STARTER_PROMPTS_SET.has(trimmedPrompt));
 
-  const aiReady = aiStatus.gateway || aiStatus.keys > 0;
+  const activeChatModel = aiStatus.chatModel || agent.chatModel || '';
+  const activeEmbeddingModel = aiStatus.embeddingModel || agent.embeddingModel || '';
+  const aiReady = aiStatus.gateway || (aiStatus.keys > 0 && Boolean(activeChatModel));
 
   const checklistItems = [
     {
@@ -563,18 +565,30 @@ export function OverviewView({
               <dl className="space-y-2.5 text-xs">
                 <div className="flex items-center justify-between gap-3">
                   <dt className="text-muted-foreground shrink-0">{t.chatModelLabel}</dt>
-                  <dd className="font-mono text-[11px] text-foreground bg-muted border border-border px-2 py-0.5 rounded-md truncate">
-                    {aiStatus.chatModel || agent.chatModel}
-                  </dd>
+                  {activeChatModel ? (
+                    <dd className="font-mono text-[11px] text-foreground bg-muted border border-border px-2 py-0.5 rounded-md truncate">
+                      {activeChatModel}
+                    </dd>
+                  ) : (
+                    <dd className="text-[11px] text-muted-foreground">
+                      {t.notConfigured || 'Not configured'}
+                    </dd>
+                  )}
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <dt className="text-muted-foreground shrink-0">{t.embeddingModelLabel}</dt>
-                  <dd
-                    className="font-mono text-[11px] text-foreground bg-muted border border-border px-2 py-0.5 rounded-md truncate"
-                    title={aiStatus.embeddingModel || agent.embeddingModel}
-                  >
-                    {String(aiStatus.embeddingModel || agent.embeddingModel || '').split('/').pop()}
-                  </dd>
+                  {activeEmbeddingModel ? (
+                    <dd
+                      className="font-mono text-[11px] text-foreground bg-muted border border-border px-2 py-0.5 rounded-md truncate"
+                      title={activeEmbeddingModel}
+                    >
+                      {String(activeEmbeddingModel).split('/').pop()}
+                    </dd>
+                  ) : (
+                    <dd className="text-[11px] text-muted-foreground">
+                      {t.notConfigured || 'Not configured'}
+                    </dd>
+                  )}
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <dt className="text-muted-foreground shrink-0">{t.vectorDimsLabel}</dt>

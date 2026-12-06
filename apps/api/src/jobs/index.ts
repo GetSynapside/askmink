@@ -222,16 +222,22 @@ export class JobRunner {
         ),
       });
       if (keyRow) {
+        const model =
+          (agent.embeddingProviderKeyId
+            ? agent.embeddingModel
+            : workspace?.embeddingModel || agent.embeddingModel) ||
+          keyRow.defaultModel ||
+          this.config.defaultEmbeddingModel;
+        if (!model) {
+          throw new Error(
+            'No embedding model configured. Select an embedding model in Account Settings.'
+          );
+        }
         return {
           provider: keyRow.provider as AIProvider,
           apiKey: this.crypto.decrypt(keyRow.encryptedApiKey),
           baseUrl: keyRow.baseUrl,
-          model:
-            (agent.embeddingProviderKeyId
-              ? agent.embeddingModel
-              : workspace?.embeddingModel || agent.embeddingModel) ||
-            keyRow.defaultModel ||
-            this.config.defaultEmbeddingModel,
+          model,
         };
       }
     }
@@ -245,7 +251,7 @@ export class JobRunner {
       return {
         provider: 'mock',
         apiKey: 'mock',
-        model: activeModel,
+        model: activeModel || 'mock-embedding',
       };
     }
 

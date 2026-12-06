@@ -37,10 +37,6 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is required (64 hex chars)}
       STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       UPLOAD_DIR: /data/uploads
-      AI_GATEWAY_API_KEY: ${AI_GATEWAY_API_KEY:-}
-      AI_GATEWAY_BASE_URL: ${AI_GATEWAY_BASE_URL:-https://ai-gateway.vercel.sh/v1}
-      DEFAULT_CHAT_MODEL: ${DEFAULT_CHAT_MODEL:-tencent/hy4-flash}
-      DEFAULT_EMBEDDING_MODEL: ${DEFAULT_EMBEDDING_MODEL:-alibaba/qwen3-embedding-0.6b}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}

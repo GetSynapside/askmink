@@ -474,14 +474,18 @@ export class AgentOrchestrator {
         ),
       });
       if (keyRow) {
+        const model =
+          (agent.chatProviderKeyId ? agent.chatModel : workspace?.chatModel || agent.chatModel) ||
+          keyRow.defaultModel ||
+          this.config.defaultChatModel;
+        if (!model) {
+          throw new Error('No chat model configured. Select a chat model in Account Settings.');
+        }
         return {
           provider: keyRow.provider as AIProvider,
           apiKey: this.crypto.decrypt(keyRow.encryptedApiKey),
           baseUrl: keyRow.baseUrl,
-          model:
-            (agent.chatProviderKeyId ? agent.chatModel : workspace?.chatModel || agent.chatModel) ||
-            keyRow.defaultModel ||
-            this.config.defaultChatModel,
+          model,
           reasoningEffort: activeReasoningEffort,
         };
       }
@@ -495,7 +499,7 @@ export class AgentOrchestrator {
       return {
         provider: 'mock',
         apiKey: 'mock',
-        model: activeModel,
+        model: activeModel || 'mock-chat',
         reasoningEffort: activeReasoningEffort,
       };
     }

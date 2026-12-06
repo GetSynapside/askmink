@@ -1679,7 +1679,14 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
                   }}
                 />
               )}
-              {tab === 'playground' && <PlaygroundView agent={activeAgent} lang={lang} t={t} />}
+              {tab === 'playground' && (
+                <PlaygroundView
+                  agent={activeAgent}
+                  lang={lang}
+                  t={t}
+                  onNavigate={handleSelectTab}
+                />
+              )}
               {tab === 'inbox' && (
                 <InboxView
                   agent={activeAgent}
@@ -1701,7 +1708,14 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
                   }}
                 />
               )}
-              {tab === 'knowledge' && <KnowledgeView agent={activeAgent} lang={lang} t={t} />}
+              {tab === 'knowledge' && (
+                <KnowledgeView
+                  agent={activeAgent}
+                  lang={lang}
+                  t={t}
+                  onNavigate={handleSelectTab}
+                />
+              )}
               {tab === 'tools' && <ToolsMcpView agent={activeAgent} lang={lang} t={t} />}
               {tab === 'schedule' && (
                 <ScheduleView
