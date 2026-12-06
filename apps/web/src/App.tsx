@@ -35,7 +35,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { SupportedLanguage } from '@askmink/shared';
+import type { SupportedLanguage, WorkspaceQuotaSummary } from '@askmink/shared';
 import {
   apiRequest,
   fetchAuthSession,
@@ -47,6 +47,7 @@ import { clearQueryCache, useCachedQuery } from '@/lib/query-cache';
 import { DICT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { AskminkLogo } from '@/components/AskminkLogo';
+import { QuotaTopBanner } from '@/components/QuotaTopBanner';
 import { useCloudAuth } from '@/lib/cloud-auth';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
@@ -370,6 +371,7 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
   const [isPlus, setIsPlus] = useState<boolean>(
     Boolean(initialSession?.isPlus ?? initialSession?.user?.isPlus)
   );
+  const [workspaceQuota, setWorkspaceQuota] = useState<WorkspaceQuotaSummary | null>(null);
   const [checking, setChecking] = useState<boolean>(
     () => !(initialSession && initialSession.mode !== 'cloud')
   );
@@ -742,6 +744,29 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
       updateBrowserUrl(tab, ACCOUNT_TABS.has(tab) ? undefined : activeAgentId || undefined, true);
     }
   }, [checking, user]);
+
+  // Fetch workspace quota for Free Cloud accounts to power the 90%+ top alert bar
+  useEffect(() => {
+    if (!user || appMode !== 'cloud' || isPlus) {
+      setWorkspaceQuota(null);
+      return;
+    }
+    let cancelled = false;
+    apiRequest<{ quota: WorkspaceQuotaSummary }>('/api/account/quota')
+      .then((res) => {
+        if (!cancelled) {
+          setWorkspaceQuota(res.quota ?? null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setWorkspaceQuota(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.workspaceId, appMode, isPlus]);
 
   // Sync browser Back/Forward when authenticated
   useEffect(() => {
@@ -1191,7 +1216,16 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
   };
 
   return (
-    <div className="h-screen flex bg-background overflow-hidden">
+    <div className="h-screen flex flex-col bg-background overflow-hidden">
+      <QuotaTopBanner
+        quota={workspaceQuota}
+        appMode={appMode}
+        isPlus={isPlus}
+        workspaceId={user?.workspaceId}
+        t={t}
+        onOpenQuota={() => handleSelectTab('account/quota')}
+      />
+      <div className="flex-1 flex min-h-0 overflow-hidden">
       {/* Mobile backdrop */}
       {mobileMenuOpen && (
         <div
@@ -2109,6 +2143,7 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
           )}
         </CommandList>
       </CommandDialog>
+      </div>
     </div>
   );
 }
