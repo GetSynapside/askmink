@@ -168,6 +168,36 @@ export const FREE_PLAN_LIMITS = {
   maxTeamMembers: 3,
 } as const;
 
+export type PlanLimits = typeof FREE_PLAN_LIMITS;
+
+export interface WorkspaceQuotaSummary {
+  mode: 'cloud' | 'self-hosted';
+  isPlus: boolean;
+  plan: 'free' | 'plus' | 'self-hosted';
+  period: {
+    start: string;
+    resetsAt: string;
+  };
+  conversations: {
+    used: number;
+    limit: number | null;
+    remaining: number | null;
+    excludesPlayground: true;
+  };
+  team: {
+    members: number;
+    pendingInvitations: number;
+    usedSlots: number;
+    limit: number | null;
+    remaining: number | null;
+  };
+  knowledgeSources: {
+    used: number;
+    limit: number | null;
+    remaining: number | null;
+  };
+}
+
 export const WidgetAppearanceConfigSchema = z.object({
   position: z.enum(['bottom-right', 'bottom-left']).default('bottom-right'),
   theme: z.enum(['light', 'dark']).default('light'),

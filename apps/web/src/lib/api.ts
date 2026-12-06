@@ -109,6 +109,12 @@ export interface AuthSessionResponse {
   user: any | null;
   workspaces: WorkspaceSummary[];
   mode: 'self-hosted' | 'cloud';
+  isPlus?: boolean;
+  planLimits?: {
+    maxMonthlyConversations: number;
+    maxKnowledgeSources: number;
+    maxTeamMembers: number;
+  } | null;
   registrationOpen: boolean;
   clerkPublishableKey: string | null;
 }

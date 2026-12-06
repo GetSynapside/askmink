@@ -8,6 +8,7 @@ import type { AuthService } from '../auth/index.js';
 import type { JobRunner } from '../jobs/index.js';
 import type { AgentOrchestrator } from '../ai/orchestrator.js';
 import { hybridSearchKnowledge } from '../rag/index.js';
+import { assertMonthlyConversationQuota } from '../quota.js';
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -192,12 +193,27 @@ export async function handleMcpJsonRpc(
       if (toolName === 'ask_agent') {
         const message = String(args.message ?? '').trim();
         if (!message) throw new Error('message is required');
+        const conversationId =
+          typeof args.conversationId === 'string' ? args.conversationId : undefined;
+        if (!conversationId) {
+          const quotaCheck = await assertMonthlyConversationQuota({
+            db: deps.db,
+            auth: deps.auth,
+            config: deps.config,
+            workspaceId: apiKey.workspaceId,
+          });
+          if (!quotaCheck.allowed) {
+            throw new Error(
+              `Monthly free conversation limit (${quotaCheck.limit}) reached. Resets on ${quotaCheck.resetsAt.toISOString()}.`
+            );
+          }
+        }
         const turn = await deps.orchestrator.runChatTurn({
           agentId: agent.id,
           workspaceId: apiKey.workspaceId,
           message,
           pageUrl: '/',
-          conversationId: typeof args.conversationId === 'string' ? args.conversationId : undefined,
+          conversationId,
           requireSignedSession: false,
           prefetchedAgent: agent,
         });
@@ -263,6 +279,17 @@ export async function handleMcpJsonRpc(
       if (toolName === 'create_lead') {
         const email = String(args.email ?? '').trim();
         if (!email) throw new Error('email is required');
+        const quotaCheck = await assertMonthlyConversationQuota({
+          db: deps.db,
+          auth: deps.auth,
+          config: deps.config,
+          workspaceId: apiKey.workspaceId,
+        });
+        if (!quotaCheck.allowed) {
+          throw new Error(
+            `Monthly free conversation limit (${quotaCheck.limit}) reached. Resets on ${quotaCheck.resetsAt.toISOString()}.`
+          );
+        }
         const [createdConv] = await deps.db
           .insert(conversations)
           .values({
@@ -296,6 +323,17 @@ export async function handleMcpJsonRpc(
         const summary = String(args.summary ?? '').trim();
         if (!visitorEmail || !subject || !summary) {
           throw new Error('visitorEmail, subject, and summary are required');
+        }
+        const quotaCheck = await assertMonthlyConversationQuota({
+          db: deps.db,
+          auth: deps.auth,
+          config: deps.config,
+          workspaceId: apiKey.workspaceId,
+        });
+        if (!quotaCheck.allowed) {
+          throw new Error(
+            `Monthly free conversation limit (${quotaCheck.limit}) reached. Resets on ${quotaCheck.resetsAt.toISOString()}.`
+          );
         }
         const [createdConv] = await deps.db
           .insert(conversations)

@@ -433,6 +433,10 @@ ALTER TABLE knowledge_sources ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPT
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS rating INTEGER;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS rating_comment TEXT;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS handoff_requested_at TIMESTAMPTZ;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS is_playground BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS idx_conversations_ws_created_billable
+  ON conversations(workspace_id, created_at)
+  WHERE is_playground = FALSE;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS feedback TEXT;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_name TEXT;
 

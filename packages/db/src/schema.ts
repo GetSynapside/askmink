@@ -323,6 +323,7 @@ export const conversations = pgTable('conversations', {
   rating: integer('rating'),
   ratingComment: text('rating_comment'),
   handoffRequestedAt: timestamp('handoff_requested_at', { withTimezone: true }),
+  isPlayground: boolean('is_playground').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });

@@ -418,6 +418,7 @@ export interface ChatTurnInput {
   context?: Record<string, unknown>;
   confirmedToolCallId?: string;
   allowLoopbackForTest?: boolean;
+  isPlayground?: boolean;
   prefetchedAgent?: typeof agents.$inferSelect;
   prefetchedWorkspace?: typeof workspaces.$inferSelect | null;
 }
@@ -601,6 +602,7 @@ export class AgentOrchestrator {
           visitorEmail:
             typeof sessionClaims?.email === 'string' ? sessionClaims.email : null,
           visitorId: currentVisitorId,
+          isPlayground: Boolean(input.isPlayground),
         })
         .returning();
       conversationId = conv!.id;

@@ -4,9 +4,13 @@ import { cn } from '@/lib/utils';
 
 function Progress({
   className,
+  indicatorClassName,
   value,
   ...props
-}: React.ComponentProps<typeof ProgressPrimitive.Root>) {
+}: React.ComponentProps<typeof ProgressPrimitive.Root> & {
+  indicatorClassName?: string;
+}) {
+  const clamped = Math.min(100, Math.max(0, value || 0));
   return (
     <ProgressPrimitive.Root
       data-slot="progress"
@@ -15,8 +19,8 @@ function Progress({
     >
       <ProgressPrimitive.Indicator
         data-slot="progress-indicator"
-        className="bg-primary h-full w-full flex-1 transition-all duration-300"
-        style={{ transform: `translateX(-${100 - (value || 0)}%)` }}
+        className={cn('bg-primary h-full w-full flex-1 transition-all duration-300', indicatorClassName)}
+        style={{ transform: `translateX(-${100 - clamped}%)` }}
       />
     </ProgressPrimitive.Root>
   );

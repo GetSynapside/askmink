@@ -12,6 +12,7 @@ import {
   Copy,
   Database,
   FileText,
+  Gauge,
   GitBranch,
   Globe,
   Inbox,
@@ -97,6 +98,7 @@ const loadBehaviorView = () => import('@/components/BehaviorView');
 const loadPlaygroundView = () => import('@/components/PlaygroundView');
 const loadWidgetStudioView = () => import('@/components/WidgetStudioView');
 const loadTeamView = () => import('@/components/TeamView');
+const loadQuotaView = () => import('@/components/QuotaView');
 
 const AuthScreen = lazy(() =>
   import('@/components/AuthScreen').then((m) => ({ default: m.AuthScreen }))
@@ -105,6 +107,7 @@ const InviteAcceptScreen = lazy(() =>
   import('@/components/InviteAcceptScreen').then((m) => ({ default: m.InviteAcceptScreen }))
 );
 const TeamView = lazy(() => loadTeamView().then((m) => ({ default: m.TeamView })));
+const QuotaView = lazy(() => loadQuotaView().then((m) => ({ default: m.QuotaView })));
 const OverviewView = lazy(() => loadOverviewView().then((m) => ({ default: m.OverviewView })));
 const BehaviorView = lazy(() => loadBehaviorView().then((m) => ({ default: m.BehaviorView })));
 const PlaygroundView = lazy(() =>
@@ -168,6 +171,7 @@ const TAB_PREFETCHERS: Record<string, () => Promise<unknown>> = {
   'account/settings': loadManagementViews,
   'account/profile': loadManagementViews,
   'account/team': loadTeamView,
+  'account/quota': loadQuotaView,
 };
 
 function prefetchTabChunk(tabId: string) {
@@ -242,6 +246,7 @@ const ACCOUNT_TABS = new Set([
   'account/settings',
   'account/profile',
   'account/team',
+  'account/quota',
 ]);
 
 const VALID_TABS = new Set([
@@ -265,6 +270,7 @@ const VALID_TABS = new Set([
   'account/settings',
   'account/profile',
   'account/team',
+  'account/quota',
 ]);
 
 function resolveInviteTokenFromLocation(): string | null {
@@ -311,6 +317,9 @@ function resolveTabFromLocation(): string {
   if (path === 'account/team' || path === 'team') {
     return 'account/team';
   }
+  if (path === 'account/quota' || path === 'quota') {
+    return 'account/quota';
+  }
   const seg = path.split('/')[0] || '';
   return VALID_TABS.has(seg) ? seg : 'overview';
 }
@@ -349,6 +358,9 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
   const [newWorkspaceName, setNewWorkspaceName] = useState('');
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const [user, setUser] = useState<any>(initialSession?.user ?? null);
+  const [isPlus, setIsPlus] = useState<boolean>(
+    Boolean(initialSession?.isPlus ?? initialSession?.user?.isPlus)
+  );
   const [checking, setChecking] = useState<boolean>(
     () => !(initialSession && initialSession.mode !== 'cloud')
   );
@@ -513,6 +525,9 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
         items: [
           { id: 'account/profile', label: t.profileNavLabel || 'Profile', icon: User },
           { id: 'account/team', label: t.teamNavLabel || 'Team', icon: UserPlus },
+          ...(appMode === 'cloud'
+            ? [{ id: 'account/quota', label: t.quotaNavLabel || 'Quota & Plan', icon: Gauge }]
+            : []),
         ],
       },
       {
@@ -540,6 +555,9 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
     items: [
       { id: 'account/profile', label: t.profileNavLabel || 'Profile', icon: User },
       { id: 'account/team', label: t.teamNavLabel || 'Team', icon: UserPlus },
+      ...(appMode === 'cloud'
+        ? [{ id: 'account/quota', label: t.quotaNavLabel || 'Quota & Plan', icon: Gauge }]
+        : []),
       { id: 'account/byok/chat', label: `${t.byokNavLabel || 'BYOK'} · ${t.byokChatSectionTitle || 'Chat'}`, icon: KeyRound },
       { id: 'account/byok/embedding', label: `${t.byokNavLabel || 'BYOK'} · ${t.byokEmbeddingSectionTitle || 'Embedding'}`, icon: KeyRound },
       { id: 'account/settings', label: t.settingsNavLabel || 'Settings', icon: Settings },
@@ -668,6 +686,7 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
         setWorkspaces(res.workspaces || []);
         if (res.authenticated && res.user) {
           setUser(res.user);
+          setIsPlus(Boolean((res as any).isPlus ?? res.user?.isPlus));
           if (res.user.workspaceId) {
             setActiveWorkspaceId(res.user.workspaceId);
           }
@@ -904,6 +923,7 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
       clearQueryCache();
       setActiveWorkspaceId(res.user.workspaceId);
       setUser(res.user);
+      setIsPlus(Boolean((res as any).isPlus ?? res.user?.isPlus));
       setWorkspaces(res.workspaces || []);
       await loadAgents('');
       handleSelectTab('overview');
@@ -1327,6 +1347,21 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
                   )}
                 </DropdownMenuItem>
 
+                {appMode === 'cloud' && (
+                  <DropdownMenuItem
+                    onSelect={() => handleSelectTab('account/quota')}
+                    className={cn(
+                      tab === 'account/quota' && 'bg-accent font-semibold text-accent-foreground'
+                    )}
+                  >
+                    <Gauge className="size-3.5" aria-hidden="true" />
+                    <span className="flex-1 truncate">{t.quotaNavLabel || 'Quota & Plan'}</span>
+                    {tab === 'account/quota' && (
+                      <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                  </DropdownMenuItem>
+                )}
+
                 {(workspaces.length > 1 || appMode === 'cloud') && (
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger>
@@ -1615,7 +1650,24 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
               onAccountUpdated={() => loadAgents(activeAgent?.id)}
             />
           ) : tab === 'account/team' ? (
-            <TeamView currentUser={user} lang={lang} t={t} />
+            <TeamView
+              currentUser={user}
+              appMode={appMode}
+              isPlus={isPlus}
+              lang={lang}
+              t={t}
+              onNavigate={handleSelectTab}
+            />
+          ) : tab === 'account/quota' ? (
+            <QuotaView
+              currentUser={user}
+              appMode={appMode}
+              isPlus={isPlus}
+              activeAgentId={activeAgent?.id}
+              lang={lang}
+              t={t}
+              onNavigate={handleSelectTab}
+            />
           ) : tab === 'account/profile' ? (
             <AccountProfileView
               t={t}
@@ -1648,6 +1700,8 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
                   overview={overview}
                   overviewLoading={overviewLoading}
                   overviewValidating={overviewValidating}
+                  appMode={appMode}
+                  isPlus={isPlus}
                   lang={lang}
                   t={t}
                   onNavigate={handleSelectTab}
@@ -1672,6 +1726,7 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
                   agent={activeAgent}
                   lang={lang}
                   t={t}
+                  canRemoveBranding={appMode !== 'cloud' || isPlus}
                   onAgentUpdated={() => loadAgents(activeAgent.id)}
                   onDirtyChange={setHasUnsavedChanges}
                   onRegisterSave={(fn) => {

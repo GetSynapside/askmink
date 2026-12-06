@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   BadgeCheck,
   BookOpen,
   Calendar,
+  CalendarClock,
   Check,
   CheckCircle2,
   Code2,
   Cpu,
+  Gauge,
   Globe,
   LifeBuoy,
   Lock,
@@ -18,9 +21,15 @@ import {
   Users,
   Wrench,
 } from 'lucide-react';
-import { DEFAULT_SYSTEM_PROMPTS_BY_LANG, type SupportedLanguage } from '@askmink/shared';
+import {
+  DEFAULT_SYSTEM_PROMPTS_BY_LANG,
+  type SupportedLanguage,
+  type WorkspaceQuotaSummary,
+} from '@askmink/shared';
 import { getAgentTemplates } from '@/lib/workflow';
+import { formatQuotaResetInfo, getQuotaTone, PLUS_PRICING_URL } from '@/lib/quota';
 import { cn } from '@/lib/utils';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -33,6 +42,8 @@ interface OverviewViewProps {
   overview: any;
   overviewLoading?: boolean;
   overviewValidating?: boolean;
+  appMode?: 'self-hosted' | 'cloud';
+  isPlus?: boolean;
   lang: SupportedLanguage;
   t: Record<string, string>;
   onNavigate: (tab: string) => void;
@@ -57,6 +68,8 @@ export function OverviewView({
   overview,
   overviewLoading = false,
   overviewValidating = false,
+  appMode = 'self-hosted',
+  isPlus = false,
   lang,
   t,
   onNavigate,
@@ -97,6 +110,17 @@ export function OverviewView({
   const upcomingBookings: any[] = overview?.upcomingBookings ?? [];
 
   const locale = LOCALE_MAP[lang] || 'en-US';
+  const quota = overview?.quota as WorkspaceQuotaSummary | undefined;
+  const isFreeCloud = (quota?.mode ?? appMode) === 'cloud' && !(quota?.isPlus ?? isPlus);
+  const convUsed = quota?.conversations.used ?? 0;
+  const convLimit = quota?.conversations.limit ?? (isFreeCloud ? 500 : null);
+  const convRemaining =
+    quota?.conversations.remaining ??
+    (convLimit !== null ? Math.max(0, convLimit - convUsed) : null);
+  const convTone = getQuotaTone(convUsed, convLimit);
+  const resetInfo = quota?.period.resetsAt
+    ? formatQuotaResetInfo(quota.period.resetsAt, locale, t)
+    : null;
   const hasUsage = usage.tokens > 0 || usage.turns > 0 || usage.toolCalls > 0;
   const chatSharePct =
     usage.turns + usage.toolCalls > 0
@@ -442,6 +466,133 @@ export function OverviewView({
               );
             })}
           </section>
+
+          {/* Cloud Free Monthly Conversation Quota */}
+          {isFreeCloud && (
+            <Card className="p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <span
+                    className="size-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0"
+                    aria-hidden="true"
+                  >
+                    <Gauge className="size-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="text-sm font-semibold text-foreground">
+                        {t.quotaMonthlyConversationsWorkspace || 'Workspace monthly conversations'}
+                      </h2>
+                      <Badge variant="secondary">{t.planFreeBadge || 'Free plan'}</Badge>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                      {t.quotaExcludesPlayground || 'Per workspace · Playground tests do not count'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  {overviewLoading && !overview ? (
+                    <Skeleton className="h-6 w-20" />
+                  ) : (
+                    <div className="flex items-baseline gap-1.5 mr-1">
+                      <span className="text-lg font-semibold text-foreground tabular-nums">
+                        {convUsed.toLocaleString(locale)}
+                      </span>
+                      <span className="text-xs text-muted-foreground tabular-nums">
+                        / {(convLimit ?? 500).toLocaleString(locale)}
+                      </span>
+                      <Badge
+                        variant={
+                          convTone.status === 'full'
+                            ? 'destructive'
+                            : convTone.status === 'warn'
+                              ? 'warning'
+                              : 'secondary'
+                        }
+                        className="ml-1 tabular-nums"
+                      >
+                        {convTone.pct}%
+                      </Badge>
+                    </div>
+                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => onNavigate('account/quota')}
+                  >
+                    <span>{t.quotaViewDetails || 'View quota'}</span>
+                  </Button>
+                  <Button asChild size="xs">
+                    <a href={PLUS_PRICING_URL} target="_blank" rel="noopener noreferrer">
+                      <Sparkles className="size-3" aria-hidden="true" />
+                      <span>{t.quotaUpgradePlusBtn || 'Upgrade to Plus'}</span>
+                    </a>
+                  </Button>
+                </div>
+              </div>
+
+              {overviewLoading && !overview ? (
+                <Skeleton className="h-2 w-full rounded-full" />
+              ) : (
+                <>
+                  <Progress
+                    value={convTone.pct}
+                    className={convTone.trackClass}
+                    indicatorClassName={convTone.indicatorClass}
+                    aria-label={
+                      t.quotaMonthlyConversationsWorkspace || 'Workspace monthly conversations'
+                    }
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                    <span className="tabular-nums">
+                      {(convRemaining ?? 0).toLocaleString(locale)}{' '}
+                      {t.quotaRemaining || 'remaining this month'}
+                    </span>
+                    {resetInfo && (
+                      <span className="inline-flex items-center gap-1">
+                        <CalendarClock className="size-3 shrink-0" aria-hidden="true" />
+                        <span>
+                          {t.quotaResetsOn || 'Resets on'}{' '}
+                          <strong className="font-medium text-foreground">
+                            {resetInfo.dateTimeLabel}
+                          </strong>
+                          {resetInfo.relativeLabel ? ` (${resetInfo.relativeLabel})` : ''}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+
+                  {convTone.status === 'full' && (
+                    <Alert variant="destructive">
+                      <AlertTriangle className="size-4" aria-hidden="true" />
+                      <AlertTitle className="text-xs font-semibold">
+                        {t.quotaReachedTitle || 'Monthly conversation limit reached (500/500)'}
+                      </AlertTitle>
+                      <AlertDescription className="text-xs">
+                        {t.quotaReachedDesc ||
+                          'New visitor conversations, tickets, and leads from the widget are paused until the monthly reset or Plus upgrade. Playground remains available.'}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  {convTone.status === 'warn' && (
+                    <Alert variant="warning">
+                      <AlertTriangle className="size-4" aria-hidden="true" />
+                      <AlertTitle className="text-xs font-semibold">
+                        {t.quotaNearLimitTitle || 'Approaching monthly conversation limit'}
+                      </AlertTitle>
+                      <AlertDescription className="text-xs">
+                        {t.quotaNearLimitDesc ||
+                          'Your workspace has used most of its 500 monthly Free conversations. Upgrade to Plus for unlimited conversations.'}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                </>
+              )}
+            </Card>
+          )}
 
           {/* Agent Setup & Quick Access Modules */}
           <section className="space-y-2.5">

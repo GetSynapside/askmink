@@ -1,19 +1,30 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowUpRight,
+  CalendarClock,
   Check,
   Copy,
+  Gauge,
   Link2,
   Plus,
   RotateCcw,
   Shield,
+  Sparkles,
   Trash2,
   UserPlus,
   Users,
   XCircle,
 } from 'lucide-react';
-import type { SupportedLanguage } from '@askmink/shared';
+import type { SupportedLanguage, WorkspaceQuotaSummary } from '@askmink/shared';
 import { apiRequest } from '@/lib/api';
-import { useCachedQuery } from '@/lib/query-cache';
+import { invalidateQueryCache, useCachedQuery } from '@/lib/query-cache';
+import {
+  formatQuotaResetInfo,
+  getQuotaTone,
+  PLUS_PRICING_URL,
+  QUOTA_LOCALES,
+} from '@/lib/quota';
 import {
   NoticeBanner,
   SortableTableHead,
@@ -23,7 +34,7 @@ import {
   formatTimestamp,
   type SortDir,
 } from '@/components/DataTableControls';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -49,6 +60,7 @@ import {
 import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Progress } from '@/components/ui/progress';
 import {
   Select,
   SelectContent,
@@ -97,12 +109,18 @@ type InviteSortField = 'createdAt' | 'target' | 'role' | 'status' | 'expiresAt';
 
 export function TeamView({
   currentUser,
+  appMode = 'self-hosted',
+  isPlus = false,
   lang = 'en',
   t,
+  onNavigate,
 }: {
-  currentUser: { userId: string; role: string; workspaceName?: string };
+  currentUser: { userId: string; workspaceId?: string; role: string; workspaceName?: string };
+  appMode?: 'self-hosted' | 'cloud';
+  isPlus?: boolean;
   lang?: SupportedLanguage;
   t: Record<string, string>;
+  onNavigate?: (tab: string) => void;
 }) {
   const locale = TEAM_LOCALES[lang] || 'en-US';
   const isOwner = currentUser.role === 'owner';
@@ -114,23 +132,49 @@ export function TeamView({
     isValidating,
     error: queryError,
     setData,
-  } = useCachedQuery<{ members: TeamMember[]; invitations: WorkspaceInvitationItem[] }>(
-    `team/${currentUser.userId}:${currentUser.role}`,
+  } = useCachedQuery<{
+    members: TeamMember[];
+    invitations: WorkspaceInvitationItem[];
+    quota: WorkspaceQuotaSummary | null;
+  }>(
+    `team/${currentUser.workspaceId || currentUser.userId}:${currentUser.role}`,
     async () => {
-      const [membersRes, invRes] = await Promise.all([
+      const [membersRes, invRes, quotaRes] = await Promise.all([
         apiRequest<{ items: TeamMember[] }>('/api/team/members'),
         canManage
           ? apiRequest<{ items: WorkspaceInvitationItem[] }>('/api/team/invitations')
           : Promise.resolve({ items: [] as WorkspaceInvitationItem[] }),
+        apiRequest<{ quota: WorkspaceQuotaSummary }>('/api/account/quota').catch(() => ({
+          quota: null,
+        })),
       ]);
       return {
         members: membersRes.items || [],
         invitations: invRes.items || [],
+        quota: quotaRes.quota ?? null,
       };
     }
   );
   const members = teamData?.members || [];
   const invitations = teamData?.invitations || [];
+  const quota = teamData?.quota ?? null;
+  const effectiveIsPlus = quota ? quota.isPlus : isPlus;
+  const isFreeCloud = (quota?.mode ?? appMode) === 'cloud' && !effectiveIsPlus;
+  const activePendingInvites = canManage
+    ? invitations.filter((inv) => inv.status === 'pending').length
+    : (quota?.team.pendingInvitations ?? 0);
+  const usedTeamSlots = members.length + activePendingInvites;
+  const teamLimit = isFreeCloud ? (quota?.team.limit ?? 3) : null;
+  const teamRemaining = teamLimit !== null ? Math.max(0, teamLimit - usedTeamSlots) : null;
+  const teamAtLimit = teamLimit !== null && usedTeamSlots >= teamLimit;
+  const teamTone = getQuotaTone(usedTeamSlots, teamLimit);
+
+  const convUsed = quota?.conversations.used ?? 0;
+  const convLimit = isFreeCloud ? (quota?.conversations.limit ?? 500) : null;
+  const convTone = getQuotaTone(convUsed, convLimit);
+  const resetInfo = quota?.period.resetsAt
+    ? formatQuotaResetInfo(quota.period.resetsAt, QUOTA_LOCALES[lang] || locale, t)
+    : null;
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Invite modal state
@@ -306,7 +350,9 @@ export function TeamView({
       setData((prev) => ({
         members: prev?.members || [],
         invitations: [res.invitation, ...(prev?.invitations || [])],
+        quota: prev?.quota ?? null,
       }));
+      invalidateQueryCache('account/quota');
       setNotice({
         type: 'ok',
         text: t.teamInviteCreated || 'One-time invitation link generated.',
@@ -337,9 +383,11 @@ export function TeamView({
       invitations: (prev?.invitations || []).map((inv) =>
         inv.id === invitationId ? { ...inv, status: 'revoked' } : inv
       ),
+      quota: prev?.quota ?? null,
     }));
     try {
       await apiRequest(`/api/team/invitations/${invitationId}`, { method: 'DELETE' });
+      invalidateQueryCache('account/quota');
     } catch (err) {
       if (prevSnapshot) setData(prevSnapshot);
       setNotice({ type: 'err', text: (err as Error).message });
@@ -354,6 +402,7 @@ export function TeamView({
       members: (prev?.members || []).map((m) =>
         m.userId === userId ? { ...m, role: nextRole } : m
       ),
+      quota: prev?.quota ?? null,
     }));
     try {
       await apiRequest(`/api/team/members/${userId}/role`, {
@@ -376,7 +425,9 @@ export function TeamView({
       setData((prev) => ({
         invitations: prev?.invitations || [],
         members: (prev?.members || []).filter((m) => m.userId !== memberToRemove.userId),
+        quota: prev?.quota ?? null,
       }));
+      invalidateQueryCache('account/quota');
       setMemberToRemove(null);
       setNotice({
         type: 'ok',
@@ -425,9 +476,14 @@ export function TeamView({
       <div className="max-w-5xl mx-auto space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="min-w-0">
-            <h1 className="text-xl font-semibold text-foreground tracking-tight">
-              {t.teamTitle || 'Team & Invitations'}
-            </h1>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h1 className="text-xl font-semibold text-foreground tracking-tight">
+                {t.teamTitle || 'Team & Invitations'}
+              </h1>
+              {isFreeCloud && (
+                <Badge variant="secondary">{t.planFreeBadge || 'Free plan'}</Badge>
+              )}
+            </div>
             <p className="text-xs text-muted-foreground mt-1">
               {t.teamSubtitle ||
                 'Manage workspace members and generate one-time invitation links to add new users.'}
@@ -436,7 +492,7 @@ export function TeamView({
           <div className="flex items-center gap-3 shrink-0">
             <BackgroundSyncIndicator active={isValidating && !loading} label={t.syncing} />
             {canManage && (
-              <Button type="button" onClick={openInviteModal}>
+              <Button type="button" onClick={openInviteModal} disabled={!loading && teamAtLimit}>
                 <UserPlus className="size-3.5" aria-hidden="true" />
                 <span>{t.teamNewInviteBtn || 'New Invitation'}</span>
               </Button>
@@ -450,6 +506,121 @@ export function TeamView({
           dismissLabel={t.closeNotice}
         />
 
+        {isFreeCloud && !loading && (
+          <Card className="p-4 space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <Gauge className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
+                  <h2 className="text-sm font-semibold text-foreground">
+                    {t.quotaFreeLimitsTitle || 'Free plan limits (Cloud)'}
+                  </h2>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {t.quotaFreeLimitsDesc ||
+                    'This workspace is on the Free Cloud plan, limited to 3 team users and 500 monthly conversations per workspace (plus 50 knowledge sources).'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {onNavigate && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onNavigate('account/quota')}
+                  >
+                    <span>{t.quotaViewDetails || 'View quota'}</span>
+                  </Button>
+                )}
+                <Button asChild size="sm">
+                  <a href={PLUS_PRICING_URL} target="_blank" rel="noopener noreferrer">
+                    <Sparkles className="size-3.5" aria-hidden="true" />
+                    <span>{t.quotaUpgradePlusBtn || 'Upgrade to Plus'}</span>
+                    <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                  </a>
+                </Button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="rounded-xl border border-border bg-muted/30 p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-foreground">
+                    {t.quotaTeamTitle || 'Team users'}
+                  </span>
+                  <span className="font-semibold text-foreground tabular-nums">
+                    {usedTeamSlots} / {teamLimit}
+                  </span>
+                </div>
+                <Progress
+                  value={teamTone.pct}
+                  className={teamTone.trackClass}
+                  indicatorClassName={teamTone.indicatorClass}
+                  aria-label={t.quotaTeamTitle || 'Team users'}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span>
+                    {(t.quotaTeamBreakdown || '{members} active · {pending} pending invites')
+                      .replace('{members}', String(members.length))
+                      .replace('{pending}', String(activePendingInvites))}
+                  </span>
+                  <span className="tabular-nums">
+                    {(t.quotaTeamSeatsLeft || '{remaining} seats available').replace(
+                      '{remaining}',
+                      String(teamRemaining ?? 0)
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-border bg-muted/30 p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-foreground">
+                    {t.quotaMonthlyConversationsWorkspace || 'Workspace monthly conversations'}
+                  </span>
+                  <span className="font-semibold text-foreground tabular-nums">
+                    {convUsed.toLocaleString(locale)} / {(convLimit ?? 500).toLocaleString(locale)}
+                  </span>
+                </div>
+                <Progress
+                  value={convTone.pct}
+                  className={convTone.trackClass}
+                  indicatorClassName={convTone.indicatorClass}
+                  aria-label={
+                    t.quotaMonthlyConversationsWorkspace || 'Workspace monthly conversations'
+                  }
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span>
+                    {t.quotaExcludesPlayground || 'Per workspace · Playground tests do not count'}
+                  </span>
+                  {resetInfo && (
+                    <span className="inline-flex items-center gap-1">
+                      <CalendarClock className="size-3 shrink-0" aria-hidden="true" />
+                      <span>
+                        {t.quotaResetsOn || 'Resets on'} {resetInfo.dateLabel}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {teamAtLimit && canManage && (
+              <Alert variant="warning">
+                <AlertTriangle className="size-4" aria-hidden="true" />
+                <AlertTitle className="text-xs font-semibold">
+                  {t.quotaTeamTitle || 'Team users'} ({usedTeamSlots}/{teamLimit})
+                </AlertTitle>
+                <AlertDescription className="text-xs">
+                  {t.teamSeatLimitReached ||
+                    'Free plan limit of 3 team users reached. Revoke a pending invitation, remove a member, or upgrade to Plus to add more users.'}
+                </AlertDescription>
+              </Alert>
+            )}
+          </Card>
+        )}
+
         {/* Members Table */}
         <Card className="overflow-hidden">
           <div className="px-5 py-3.5 border-b border-border flex flex-wrap items-center justify-between gap-2">
@@ -462,7 +633,11 @@ export function TeamView({
                 <Skeleton className="h-5 w-7 rounded-full" />
               ) : (
                 <Badge variant="secondary" className="tabular-nums">
-                  {hasMemberFilters ? `${filteredMembers.length}/${members.length}` : members.length}
+                  {hasMemberFilters
+                    ? `${filteredMembers.length}/${members.length}`
+                    : teamLimit !== null
+                      ? `${members.length} / ${teamLimit}`
+                      : members.length}
                 </Badge>
               )}
             </div>
@@ -813,7 +988,7 @@ export function TeamView({
                   }
                   compact
                 />
-                <Button type="button" onClick={openInviteModal}>
+                <Button type="button" onClick={openInviteModal} disabled={teamAtLimit}>
                   <Plus className="size-3.5" aria-hidden="true" />
                   <span>{t.teamNewInviteBtn || 'New Invitation'}</span>
                 </Button>

@@ -112,6 +112,7 @@ import {
 } from '../schedule/index.js';
 import { createRateLimiter } from '../security/middleware.js';
 import { SsrfBlockedError } from '../security/ssrf.js';
+import { assertMonthlyConversationQuota, getWorkspaceQuotaSummary } from '../quota.js';
 
 export interface RouteDeps {
   db: AskminkDb;
@@ -267,6 +268,10 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
   function verifyIcsToken(token: string | undefined, bookingId: string, agentId: string): boolean {
     if (!token) return false;
     return verifyHmacSha256(config.sessionSecret, `ics:${bookingId}:${agentId}`, token);
+  }
+
+  async function checkWidgetMonthlyQuota(workspaceId: string) {
+    return assertMonthlyConversationQuota({ db, auth, config, workspaceId });
   }
 
   // Healthcheck
@@ -509,6 +514,20 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
             return { status: 409 as const, error: 'You are already a member of this workspace' };
           }
 
+          const workspacePlus = await auth.isWorkspacePlus(invite.workspaceId);
+          if (!workspacePlus) {
+            const [memberCountRow] = await tx
+              .select({ count: sql<number>`count(*)::int` })
+              .from(workspaceMembers)
+              .where(eq(workspaceMembers.workspaceId, invite.workspaceId));
+            if ((memberCountRow?.count ?? 0) >= FREE_PLAN_LIMITS.maxTeamMembers) {
+              return {
+                status: 403 as const,
+                error: `Free plan allows up to ${FREE_PLAN_LIMITS.maxTeamMembers} team members. Upgrade to Plus for unlimited team members.`,
+              };
+            }
+          }
+
           // Atomic single-use consumption
           const [consumed] = await tx
             .update(workspaceInvitations)
@@ -546,6 +565,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
               workspaceName: workspace?.name ?? 'Workspace',
               role: consumed.role,
               authProvider: user.authProvider,
+              isPlus: workspacePlus,
             },
           };
         });
@@ -742,8 +762,16 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     if (!nextUser) {
       return c.json({ error: 'Workspace not found or access denied' }, 403);
     }
-    const userWorkspaces = await auth.listUserWorkspaces(userId);
-    return c.json({ user: nextUser, workspaces: userWorkspaces });
+    const [userWorkspaces, workspacePlus] = await Promise.all([
+      auth.listUserWorkspaces(userId),
+      auth.isWorkspacePlus(targetWorkspaceId),
+    ]);
+    return c.json({
+      user: { ...nextUser, isPlus: workspacePlus },
+      workspaces: userWorkspaces,
+      isPlus: workspacePlus,
+      planLimits: config.appMode === 'cloud' && !workspacePlus ? FREE_PLAN_LIMITS : null,
+    });
   });
 
   admin.get('/team/members', async (c) => {
@@ -1019,6 +1047,21 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       createdAt: r.createdAt,
     };
   }
+
+  admin.get('/account/quota', async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const [quota, agentCountRes] = await Promise.all([
+      getWorkspaceQuotaSummary({ db, auth, config, workspaceId }),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(agents)
+        .where(eq(agents.workspaceId, workspaceId)),
+    ]);
+    return c.json({
+      quota,
+      agentsCount: agentCountRes[0]?.count ?? 0,
+    });
+  });
 
   admin.get('/account/profile', async (c) => {
     const { userId, workspaceId, role } = c.get('authUser');
@@ -1568,6 +1611,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({
       items: rows.map(({ widgetJwtSecretEncrypted: _s, ...safe }) => ({
         ...safe,
+        hasCustomChatConfig: Boolean(safe.chatProviderKeyId),
+        hasCustomEmbeddingConfig: Boolean(safe.embeddingProviderKeyId),
         chatProviderKeyId: safe.chatProviderKeyId ?? workspace?.chatProviderKeyId ?? null,
         chatModel: safe.chatProviderKeyId ? safe.chatModel : (workspace?.chatModel ?? safe.chatModel),
         chatReasoningEffort: safe.chatProviderKeyId
@@ -1666,6 +1711,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({
       item: {
         ...safe,
+        hasCustomChatConfig: Boolean(safe.chatProviderKeyId),
+        hasCustomEmbeddingConfig: Boolean(safe.embeddingProviderKeyId),
         chatProviderKeyId: safe.chatProviderKeyId ?? workspace?.chatProviderKeyId ?? null,
         chatModel: safe.chatProviderKeyId ? safe.chatModel : (workspace?.chatModel ?? safe.chatModel),
         chatReasoningEffort: safe.chatProviderKeyId
@@ -1704,11 +1751,18 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     const currentEffectiveEmbModel = existing.embeddingProviderKeyId
       ? existing.embeddingModel
       : (workspace?.embeddingModel ?? existing.embeddingModel);
-    const nextEmbeddingModel = parsed.data.embeddingModel ?? currentEffectiveEmbModel;
+    const nextEmbeddingModel =
+      parsed.data.embeddingProviderKeyId === null
+        ? (workspace?.embeddingModel || currentEffectiveEmbModel)
+        : (parsed.data.embeddingModel ?? currentEffectiveEmbModel);
     const embeddingModelChanged = nextEmbeddingModel !== currentEffectiveEmbModel;
+    const nextEffectiveEmbKeyId =
+      parsed.data.embeddingProviderKeyId === undefined
+        ? (existing.embeddingProviderKeyId ?? workspace?.embeddingProviderKeyId ?? null)
+        : (parsed.data.embeddingProviderKeyId ?? workspace?.embeddingProviderKeyId ?? null);
     const embeddingKeyChanged =
       parsed.data.embeddingProviderKeyId !== undefined &&
-      parsed.data.embeddingProviderKeyId !==
+      nextEffectiveEmbKeyId !==
         (existing.embeddingProviderKeyId ?? workspace?.embeddingProviderKeyId ?? null);
 
     if (embeddingModelChanged) {
@@ -1755,6 +1809,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({
       item: {
         ...safe,
+        hasCustomChatConfig: Boolean(safe.chatProviderKeyId),
+        hasCustomEmbeddingConfig: Boolean(safe.embeddingProviderKeyId),
         chatProviderKeyId: safe.chatProviderKeyId ?? workspace?.chatProviderKeyId ?? null,
         chatModel: safe.chatProviderKeyId ? safe.chatModel : (workspace?.chatModel ?? safe.chatModel),
         chatReasoningEffort: safe.chatProviderKeyId
@@ -1819,6 +1875,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       recentLeads,
       workspaceRow,
       keysCountRes,
+      quota,
     ] = await Promise.all([
       pool.query(
         `SELECT
@@ -1865,6 +1922,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
         .select({ count: sql<number>`count(*)::int` })
         .from(providerKeys)
         .where(eq(providerKeys.workspaceId, workspaceId)),
+      getWorkspaceQuotaSummary({ db, auth, config, workspaceId }),
     ]);
 
     const agg = aggRes.rows[0] ?? {};
@@ -1885,6 +1943,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
         tokens: agg.usage_tokens ?? 0,
         toolCalls: agg.usage_tool_calls ?? 0,
       },
+      quota,
       upcomingBookings: recentBookings,
       recentTickets,
       recentConversations,
@@ -2634,6 +2693,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
         agentId,
         workspaceId,
         ...parsed.data,
+        isPlayground: true,
         allowLoopbackForTest: config.nodeEnv === 'test' && c.req.header('x-test-allow-loopback') === '1',
       });
       return c.json(result);
@@ -3226,24 +3286,17 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       return c.json({ error: convCheck.error }, convCheck.status);
     }
 
-    if (!parsed.data.conversationId && !(await auth.isWorkspacePlus(agent.workspaceId))) {
-      const monthStart = new Date();
-      monthStart.setUTCDate(1);
-      monthStart.setUTCHours(0, 0, 0, 0);
-      const [convCount] = await db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(conversations)
-        .where(
-          and(
-            eq(conversations.workspaceId, agent.workspaceId),
-            gt(conversations.createdAt, monthStart)
-          )
-        );
-      if ((convCount?.count ?? 0) >= FREE_PLAN_LIMITS.maxMonthlyConversations) {
+    if (!parsed.data.conversationId) {
+      const quotaCheck = await checkWidgetMonthlyQuota(agent.workspaceId);
+      if (!quotaCheck.allowed) {
         return c.json(
           {
             error:
               'This assistant has reached its monthly free conversation limit. Upgrade to Askmink Plus for unlimited conversations.',
+            code: 'MONTHLY_CONVERSATION_LIMIT_REACHED',
+            resetsAt: quotaCheck.resetsAt.toISOString(),
+            used: quotaCheck.used,
+            limit: quotaCheck.limit,
           },
           429
         );
@@ -3356,24 +3409,17 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       return c.json({ error: convCheck.error }, convCheck.status);
     }
 
-    if (!parsed.data.conversationId && !(await auth.isWorkspacePlus(agent.workspaceId))) {
-      const monthStart = new Date();
-      monthStart.setUTCDate(1);
-      monthStart.setUTCHours(0, 0, 0, 0);
-      const [convCount] = await db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(conversations)
-        .where(
-          and(
-            eq(conversations.workspaceId, agent.workspaceId),
-            gt(conversations.createdAt, monthStart)
-          )
-        );
-      if ((convCount?.count ?? 0) >= FREE_PLAN_LIMITS.maxMonthlyConversations) {
+    if (!parsed.data.conversationId) {
+      const quotaCheck = await checkWidgetMonthlyQuota(agent.workspaceId);
+      if (!quotaCheck.allowed) {
         return c.json(
           {
             error:
               'This assistant has reached its monthly free conversation limit. Upgrade to Askmink Plus for unlimited conversations.',
+            code: 'MONTHLY_CONVERSATION_LIMIT_REACHED',
+            resetsAt: quotaCheck.resetsAt.toISOString(),
+            used: quotaCheck.used,
+            limit: quotaCheck.limit,
           },
           429
         );
@@ -3502,24 +3548,17 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       return c.json({ error: convCheck.error }, convCheck.status);
     }
 
-    if (!parsed.data.conversationId && !(await auth.isWorkspacePlus(agent.workspaceId))) {
-      const monthStart = new Date();
-      monthStart.setUTCDate(1);
-      monthStart.setUTCHours(0, 0, 0, 0);
-      const [convCount] = await db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(conversations)
-        .where(
-          and(
-            eq(conversations.workspaceId, agent.workspaceId),
-            gt(conversations.createdAt, monthStart)
-          )
-        );
-      if ((convCount?.count ?? 0) >= FREE_PLAN_LIMITS.maxMonthlyConversations) {
+    if (!parsed.data.conversationId) {
+      const quotaCheck = await checkWidgetMonthlyQuota(agent.workspaceId);
+      if (!quotaCheck.allowed) {
         return c.json(
           {
             error:
               'This assistant has reached its monthly free conversation limit. Upgrade to Askmink Plus for unlimited conversations.',
+            code: 'MONTHLY_CONVERSATION_LIMIT_REACHED',
+            resetsAt: quotaCheck.resetsAt.toISOString(),
+            used: quotaCheck.used,
+            limit: quotaCheck.limit,
           },
           429
         );
@@ -3589,24 +3628,17 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       return c.json({ error: convCheck.error }, convCheck.status);
     }
 
-    if (!parsed.data.conversationId && !(await auth.isWorkspacePlus(agent.workspaceId))) {
-      const monthStart = new Date();
-      monthStart.setUTCDate(1);
-      monthStart.setUTCHours(0, 0, 0, 0);
-      const [convCount] = await db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(conversations)
-        .where(
-          and(
-            eq(conversations.workspaceId, agent.workspaceId),
-            gt(conversations.createdAt, monthStart)
-          )
-        );
-      if ((convCount?.count ?? 0) >= FREE_PLAN_LIMITS.maxMonthlyConversations) {
+    if (!parsed.data.conversationId) {
+      const quotaCheck = await checkWidgetMonthlyQuota(agent.workspaceId);
+      if (!quotaCheck.allowed) {
         return c.json(
           {
             error:
               'This assistant has reached its monthly free conversation limit. Upgrade to Askmink Plus for unlimited conversations.',
+            code: 'MONTHLY_CONVERSATION_LIMIT_REACHED',
+            resetsAt: quotaCheck.resetsAt.toISOString(),
+            used: quotaCheck.used,
+            limit: quotaCheck.limit,
           },
           429
         );
