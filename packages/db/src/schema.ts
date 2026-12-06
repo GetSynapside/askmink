@@ -11,7 +11,7 @@ import {
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
-import type { HttpToolParam, MessagePart } from '@askmink/shared';
+import type { HttpToolParam, MessagePart, WidgetAppearanceConfig } from '@askmink/shared';
 
 // Native unconstrained pgvector column: supports ANY embedding dimension (e.g. 768, 1024, 1536, 3072)
 // without truncation or schema migrations. Partial expression HNSW indexes handle fast ANN search.
@@ -51,6 +51,7 @@ export const users = pgTable('users', {
   passwordHash: text('password_hash'), // null for Clerk cloud users
   authProvider: text('auth_provider').notNull().default('local'), // 'local' | 'clerk'
   externalAuthId: text('external_auth_id'),
+  isPlus: boolean('is_plus').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -64,6 +65,7 @@ export const workspaces = pgTable('workspaces', {
     onDelete: 'set null',
   }),
   chatModel: text('chat_model').notNull().default('tencent/hy4-flash'),
+  chatReasoningEffort: text('chat_reasoning_effort'),
   embeddingProviderKeyId: uuid('embedding_provider_key_id').references(
     (): AnyPgColumn => providerKeys.id,
     { onDelete: 'set null' }
@@ -132,6 +134,7 @@ export const providerKeys = pgTable('provider_keys', {
   keyLast4: text('key_last4').notNull(),
   baseUrl: text('base_url'),
   defaultModel: text('default_model'),
+  enabledModels: jsonb('enabled_models').$type<string[]>().notNull().default([]),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -152,14 +155,26 @@ export const agents = pgTable('agents', {
     onDelete: 'set null',
   }),
   chatModel: text('chat_model').notNull().default('tencent/hy4-flash'),
+  chatReasoningEffort: text('chat_reasoning_effort'),
   embeddingProviderKeyId: uuid('embedding_provider_key_id').references(() => providerKeys.id, {
     onDelete: 'set null',
   }),
   embeddingModel: text('embedding_model').notNull().default('alibaba/qwen3-embedding-0.6b'),
   embeddingDimensions: integer('embedding_dimensions'),
   maxMessagesPerConversation: integer('max_messages_per_conversation').notNull().default(50),
+  requireSignedSession: boolean('require_signed_session').notNull().default(false),
   showBranding: boolean('show_branding').notNull().default(true),
   primaryColor: text('primary_color').notNull().default('#2563EB'),
+  widgetConfig: jsonb('widget_config')
+    .$type<WidgetAppearanceConfig>()
+    .notNull()
+    .default({
+      position: 'bottom-right',
+      theme: 'light',
+      launcherStyle: 'icon',
+      launcherLabel: '',
+      cornerStyle: 'rounded',
+    }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -182,6 +197,9 @@ export const knowledgeSources = pgTable('knowledge_sources', {
   chunkCount: integer('chunk_count').notNull().default(0),
   embeddingModel: text('embedding_model'),
   embeddingDimensions: integer('embedding_dimensions'),
+  syncInterval: text('sync_interval').notNull().default('manual'), // 'manual' | 'daily' | 'weekly'
+  maxPages: integer('max_pages').notNull().default(10),
+  lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -296,12 +314,15 @@ export const conversations = pgTable('conversations', {
   agentId: uuid('agent_id')
     .notNull()
     .references(() => agents.id, { onDelete: 'cascade' }),
-  status: text('status').notNull().default('resolved_ai'), // 'resolved_ai' | 'ticket_open' | 'lead_booked'
+  status: text('status').notNull().default('resolved_ai'), // 'resolved_ai' | 'ticket_open' | 'lead_booked' | 'handoff_requested' | 'human_active'
   language: text('language').notNull().default('en'),
   pageUrl: text('page_url').notNull().default('/'),
   visitorId: text('visitor_id'),
   visitorEmail: text('visitor_email'),
   messageCount: integer('message_count').notNull().default(0),
+  rating: integer('rating'),
+  ratingComment: text('rating_comment'),
+  handoffRequestedAt: timestamp('handoff_requested_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -335,9 +356,11 @@ export const messages = pgTable('messages', {
   conversationId: uuid('conversation_id')
     .notNull()
     .references(() => conversations.id, { onDelete: 'cascade' }),
-  role: text('role').notNull(), // 'user' | 'assistant' | 'system' | 'tool'
+  role: text('role').notNull(), // 'user' | 'assistant' | 'system' | 'tool' | 'human'
   content: text('content').notNull().default(''),
   parts: jsonb('parts').$type<MessagePart[]>().notNull().default([]),
+  feedback: text('feedback'), // 'up' | 'down' | null
+  senderName: text('sender_name'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -428,5 +451,37 @@ export const usageEvents = pgTable('usage_events', {
   eventType: text('event_type').notNull(), // 'conversation_turn' | 'tool_call' | 'embedding'
   tokensEstimated: integer('tokens_estimated').notNull().default(0),
   toolCallsCount: integer('tool_calls_count').notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const toolConfirmations = pgTable('tool_confirmations', {
+  id: uuidv7Pk(),
+  workspaceId: uuid('workspace_id')
+    .notNull()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  agentId: uuid('agent_id')
+    .notNull()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  conversationId: uuid('conversation_id')
+    .notNull()
+    .references(() => conversations.id, { onDelete: 'cascade' }),
+  toolName: text('tool_name').notNull(),
+  argsJson: jsonb('args_json').$type<Record<string, unknown>>().notNull().default({}),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const apiKeys = pgTable('api_keys', {
+  id: uuidv7Pk(),
+  workspaceId: uuid('workspace_id')
+    .notNull()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  keyPrefix: text('key_prefix').notNull(),
+  keyHash: text('key_hash').notNull().unique(),
+  scopes: jsonb('scopes').$type<string[]>().notNull().default(['chat', 'read', 'mcp']),
+  lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });

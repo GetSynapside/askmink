@@ -30,6 +30,8 @@ services:
       HOST: 0.0.0.0
       PORT: 3000
       APP_URL: ${APP_URL:-http://localhost:3000}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
       DATABASE_URL: postgresql://${POSTGRES_USER:-askmink}:${POSTGRES_PASSWORD:-askmink_dev_password}@postgres:5432/${POSTGRES_DB:-askmink}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY is required (64 hex chars)}
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is required (64 hex chars)}

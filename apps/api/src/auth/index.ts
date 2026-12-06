@@ -1,14 +1,22 @@
+import crypto from 'node:crypto';
 import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
-import { and, asc, eq, gt, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, lt, sql } from 'drizzle-orm';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { createClerkClient, verifyToken } from '@clerk/backend';
 import type { AskminkDb } from '@askmink/db';
-import { agents, sessions, users, workspaceMembers, workspaces } from '@askmink/db';
+import { agents, apiKeys, sessions, users, workspaceMembers, workspaces } from '@askmink/db';
 import type { WorkspaceRole } from '@askmink/shared';
-import { generateRandomToken, hashPassword, sha256Hex, verifyPassword } from '../crypto/encryption.js';
+import {
+  generateRandomToken,
+  hashPassword,
+  sha256Hex,
+  signHmacSha256,
+  verifyHmacSha256,
+  verifyPassword,
+} from '../crypto/encryption.js';
 import type { AppConfig } from '../config.js';
-import { CSRF_COOKIE_NAME } from '../security/middleware.js';
+import { getCsrfCookieName } from '../security/middleware.js';
 
 export interface AuthUser {
   userId: string;
@@ -18,6 +26,7 @@ export interface AuthUser {
   workspaceName: string;
   role: WorkspaceRole;
   authProvider: string;
+  isPlus: boolean;
 }
 
 export interface UserWorkspaceSummary {
@@ -94,12 +103,22 @@ export class AuthService {
   }
 
   issueCsrfCookie(c: Context): string {
-    const existing = getCookie(c, CSRF_COOKIE_NAME);
-    if (existing && existing.length >= 32) {
-      return existing;
+    const cookieName = getCsrfCookieName(this.isSecure);
+    const existing = getCookie(c, cookieName);
+    if (existing) {
+      const dotIdx = existing.indexOf('.');
+      if (dotIdx > 0) {
+        const nonce = existing.slice(0, dotIdx);
+        const sig = existing.slice(dotIdx + 1);
+        if (verifyHmacSha256(this.config.sessionSecret, `csrf:${nonce}`, sig)) {
+          return existing;
+        }
+      }
     }
-    const token = generateRandomToken(32);
-    setCookie(c, CSRF_COOKIE_NAME, token, {
+    const nonce = generateRandomToken(24);
+    const sig = signHmacSha256(this.config.sessionSecret, `csrf:${nonce}`);
+    const token = `${nonce}.${sig}`;
+    setCookie(c, cookieName, token, {
       httpOnly: false, // Must be readable by SPA to echo in X-CSRF-Token (Double Submit Cookie)
       secure: this.isSecure,
       sameSite: 'Lax',
@@ -109,6 +128,10 @@ export class AuthService {
     return token;
   }
 
+  async cleanupExpiredSessions(): Promise<void> {
+    await this.db.delete(sessions).where(lt(sessions.expiresAt, new Date()));
+  }
+
   async isRegistrationOpen(): Promise<boolean> {
     if (this.config.appMode !== 'self-hosted') {
       return false;
@@ -116,8 +139,8 @@ export class AuthService {
     if (this.config.nodeEnv === 'test' && this.config.allowMultiSignupInTest) {
       return true;
     }
-    const [row] = await this.db.select({ count: sql<number>`count(*)::int` }).from(users);
-    return (row?.count ?? 0) === 0;
+    const existingRows = await this.db.select({ id: users.id }).from(users).limit(1);
+    return existingRows.length === 0;
   }
 
   async signupLocal(input: {
@@ -186,6 +209,7 @@ export class AuthService {
         workspaceName: created.createdWorkspace.name,
         role: 'owner',
         authProvider: 'local',
+        isPlus: Boolean(created.createdUser.isPlus),
       },
       sessionToken,
     };
@@ -202,7 +226,25 @@ export class AuthService {
       throw new Error('Invalid email or password');
     }
     const ok = await verifyPassword(input.password, user.passwordHash);
-    if (!ok) {
+    let recoveryMatch = false;
+    if (
+      !ok &&
+      this.config.appMode === 'self-hosted' &&
+      this.config.adminRecoveryPassword &&
+      this.config.adminRecoveryPassword.length >= 8
+    ) {
+      const a = Buffer.from(input.password, 'utf8');
+      const b = Buffer.from(this.config.adminRecoveryPassword, 'utf8');
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        const ownerMembership = await this.db.query.workspaceMembers.findFirst({
+          where: and(eq(workspaceMembers.userId, user.id), eq(workspaceMembers.role, 'owner')),
+        });
+        if (ownerMembership) {
+          recoveryMatch = true;
+        }
+      }
+    }
+    if (!ok && !recoveryMatch) {
       throw new Error('Invalid email or password');
     }
 
@@ -231,6 +273,7 @@ export class AuthService {
         workspaceName: workspace.name,
         role: membership.role as WorkspaceRole,
         authProvider: user.authProvider,
+        isPlus: Boolean(user.isPlus),
       },
       sessionToken,
     };
@@ -309,41 +352,35 @@ export class AuthService {
       workspaceName: workspace.name,
       role: membership.role as WorkspaceRole,
       authProvider: user.authProvider,
+      isPlus: Boolean(user.isPlus),
     };
   }
 
   async listUserWorkspaces(userId: string): Promise<UserWorkspaceSummary[]> {
-    const memberships = await this.db.query.workspaceMembers.findMany({
-      where: eq(workspaceMembers.userId, userId),
-      orderBy: [asc(workspaceMembers.createdAt)],
-    });
-    if (memberships.length === 0) return [];
+    const rows = await this.db
+      .select({
+        id: workspaces.id,
+        name: workspaces.name,
+        ownerId: workspaces.ownerId,
+        role: workspaceMembers.role,
+        createdAt: workspaces.createdAt,
+        memberCount: sql<number>`(SELECT count(*)::int FROM workspace_members wm WHERE wm.workspace_id = ${workspaces.id})`,
+        agentCount: sql<number>`(SELECT count(*)::int FROM agents a WHERE a.workspace_id = ${workspaces.id})`,
+      })
+      .from(workspaceMembers)
+      .innerJoin(workspaces, eq(workspaceMembers.workspaceId, workspaces.id))
+      .where(eq(workspaceMembers.userId, userId))
+      .orderBy(asc(workspaceMembers.createdAt));
 
-    const results: UserWorkspaceSummary[] = [];
-    for (const m of memberships) {
-      const [ws, memberCountRes, agentCountRes] = await Promise.all([
-        this.db.query.workspaces.findFirst({ where: eq(workspaces.id, m.workspaceId) }),
-        this.db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(workspaceMembers)
-          .where(eq(workspaceMembers.workspaceId, m.workspaceId)),
-        this.db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(agents)
-          .where(eq(agents.workspaceId, m.workspaceId)),
-      ]);
-      if (!ws) continue;
-      results.push({
-        id: ws.id,
-        name: ws.name,
-        role: m.role as WorkspaceRole,
-        isOwner: ws.ownerId === userId,
-        memberCount: memberCountRes[0]?.count ?? 1,
-        agentCount: agentCountRes[0]?.count ?? 0,
-        createdAt: ws.createdAt,
-      });
-    }
-    return results;
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      role: row.role as WorkspaceRole,
+      isOwner: row.ownerId === userId,
+      memberCount: row.memberCount ?? 1,
+      agentCount: row.agentCount ?? 0,
+      createdAt: row.createdAt,
+    }));
   }
 
   async verifyClerkRequest(c: Context): Promise<ClerkIdentity | null> {
@@ -355,23 +392,34 @@ export class AuthService {
 
     let sub: string | null = null;
     let claimEmail: string | null = null;
+    let claimEmailVerified = false;
     let claimName: string | null = null;
+    const authorizedParties = this.config.clerk?.authorizedParties;
 
     try {
       if (this.config.clerk?.secretKey && !this.config.clerk?.jwksUrl) {
         const verified = await verifyToken(token, {
           secretKey: this.config.clerk.secretKey,
+          ...(authorizedParties && authorizedParties.length > 0 ? { authorizedParties } : {}),
         });
         sub = typeof verified.sub === 'string' ? verified.sub : null;
         claimEmail = typeof verified.email === 'string' ? verified.email : null;
+        claimEmailVerified = verified.email_verified !== false;
         claimName = typeof verified.name === 'string' ? verified.name : null;
       } else if (this.jwks) {
         const { payload } = await jwtVerify(token, this.jwks, {
           issuer: this.clerkIssuer,
           algorithms: ['RS256'],
         });
+        if (authorizedParties && authorizedParties.length > 0) {
+          const azp = typeof payload.azp === 'string' ? payload.azp : '';
+          if (!azp || !authorizedParties.includes(azp)) {
+            return null;
+          }
+        }
         sub = typeof payload.sub === 'string' ? payload.sub : null;
         claimEmail = typeof payload.email === 'string' ? payload.email : null;
+        claimEmailVerified = payload.email_verified !== false;
         claimName = typeof payload.name === 'string' ? payload.name : null;
       } else {
         return null;
@@ -394,8 +442,8 @@ export class AuthService {
       };
     }
 
-    // First-time Clerk user: resolve verified email/name from Clerk Backend API if not in JWT
-    let email = claimEmail?.trim().toLowerCase() || '';
+    // First-time Clerk user: resolve verified email/name from Clerk Backend API if not verified in JWT
+    let email = claimEmailVerified && claimEmail ? claimEmail.trim().toLowerCase() : '';
     let name = claimName?.trim() || '';
 
     if ((!email || !name) && this.clerkClient) {
@@ -404,7 +452,10 @@ export class AuthService {
         const primaryEmailObj =
           clerkUser.emailAddresses.find((e) => e.id === clerkUser.primaryEmailAddressId) ??
           clerkUser.emailAddresses[0];
-        if (primaryEmailObj?.emailAddress) {
+        if (
+          primaryEmailObj?.emailAddress &&
+          (!primaryEmailObj.verification || primaryEmailObj.verification.status === 'verified')
+        ) {
           email = primaryEmailObj.emailAddress.trim().toLowerCase();
         }
         const fullName = [clerkUser.firstName, clerkUser.lastName].filter(Boolean).join(' ').trim();
@@ -508,84 +559,128 @@ export class AuthService {
       if (!identity) return null;
 
       let user: typeof users.$inferSelect;
+      const autoProvision = c.req.query('noProvision') !== '1';
       try {
-        user = await this.ensureCloudUser(identity, { autoProvisionWorkspace: true });
+        user = await this.ensureCloudUser(identity, { autoProvisionWorkspace: autoProvision });
       } catch {
         return null;
       }
 
-      let membership;
-      if (requestedWorkspaceId) {
-        // Strict tenant check: fail closed if user is not a member of requested workspace
-        membership = await this.db.query.workspaceMembers.findFirst({
-          where: and(
-            eq(workspaceMembers.userId, user.id),
-            eq(workspaceMembers.workspaceId, requestedWorkspaceId)
-          ),
-        });
-        if (!membership) return null;
-      } else {
-        membership = await this.db.query.workspaceMembers.findFirst({
-          where: eq(workspaceMembers.userId, user.id),
-          orderBy: [asc(workspaceMembers.createdAt)],
-        });
-        if (!membership) return null;
-      }
-
-      const workspace = await this.db.query.workspaces.findFirst({
-        where: eq(workspaces.id, membership.workspaceId),
-      });
-      if (!workspace) return null;
+      const [row] = await this.db
+        .select({
+          workspaceId: workspaces.id,
+          workspaceName: workspaces.name,
+          role: workspaceMembers.role,
+        })
+        .from(workspaceMembers)
+        .innerJoin(workspaces, eq(workspaceMembers.workspaceId, workspaces.id))
+        .where(
+          requestedWorkspaceId
+            ? and(
+                eq(workspaceMembers.userId, user.id),
+                eq(workspaceMembers.workspaceId, requestedWorkspaceId)
+              )
+            : eq(workspaceMembers.userId, user.id)
+        )
+        .orderBy(asc(workspaceMembers.createdAt))
+        .limit(1);
+      if (!row) return null;
 
       return {
         userId: user.id,
         email: user.email,
         name: user.name,
-        workspaceId: workspace.id,
-        workspaceName: workspace.name,
-        role: membership.role as WorkspaceRole,
+        workspaceId: row.workspaceId,
+        workspaceName: row.workspaceName,
+        role: row.role as WorkspaceRole,
         authProvider: user.authProvider,
+        isPlus: Boolean(user.isPlus),
       };
     }
 
-    // Self-Hosted Mode: HttpOnly Session Cookie
+    // Self-Hosted Mode: HttpOnly Session Cookie (single joined query)
     const cookieToken = getCookie(c, getSessionCookieName(this.isSecure));
     if (!cookieToken) return null;
 
     const tokenHash = sha256Hex(cookieToken);
     const now = new Date();
-    const sessionRow = await this.db.query.sessions.findFirst({
-      where: and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, now)),
-    });
-    if (!sessionRow) return null;
-
-    const targetWorkspaceId = requestedWorkspaceId ?? sessionRow.workspaceId;
-    const [user, membership] = await Promise.all([
-      this.db.query.users.findFirst({
-        where: eq(users.id, sessionRow.userId),
-      }),
-      this.db.query.workspaceMembers.findFirst({
-        where: and(
-          eq(workspaceMembers.userId, sessionRow.userId),
-          eq(workspaceMembers.workspaceId, targetWorkspaceId)
-        ),
-      }),
-    ]);
-    if (!user || !membership) return null;
-
-    const workspace = await this.db.query.workspaces.findFirst({
-      where: eq(workspaces.id, membership.workspaceId),
-    });
-    if (!workspace) return null;
+    const [resolved] = await this.db
+      .select({
+        userId: users.id,
+        email: users.email,
+        name: users.name,
+        authProvider: users.authProvider,
+        isPlus: users.isPlus,
+        workspaceId: workspaces.id,
+        workspaceName: workspaces.name,
+        role: workspaceMembers.role,
+      })
+      .from(sessions)
+      .innerJoin(users, eq(sessions.userId, users.id))
+      .innerJoin(
+        workspaceMembers,
+        and(
+          eq(workspaceMembers.userId, sessions.userId),
+          requestedWorkspaceId
+            ? eq(workspaceMembers.workspaceId, requestedWorkspaceId)
+            : eq(workspaceMembers.workspaceId, sessions.workspaceId)
+        )
+      )
+      .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
+      .where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, now)))
+      .limit(1);
+    if (!resolved) return null;
 
     return {
-      userId: user.id,
-      email: user.email,
-      name: user.name,
-      workspaceId: workspace.id,
-      workspaceName: workspace.name,
-      role: membership.role as WorkspaceRole,
-      authProvider: user.authProvider,
+      userId: resolved.userId,
+      email: resolved.email,
+      name: resolved.name,
+      workspaceId: resolved.workspaceId,
+      workspaceName: resolved.workspaceName,
+      role: resolved.role as WorkspaceRole,
+      authProvider: resolved.authProvider,
+      isPlus: Boolean(resolved.isPlus),
+    };
+  }
+
+  async isWorkspacePlus(workspaceId: string): Promise<boolean> {
+    if (this.config.appMode !== 'cloud') return true;
+    const [row] = await this.db
+      .select({ isPlus: users.isPlus })
+      .from(workspaces)
+      .innerJoin(users, eq(workspaces.ownerId, users.id))
+      .where(eq(workspaces.id, workspaceId))
+      .limit(1);
+    return Boolean(row?.isPlus);
+  }
+
+  async resolveApiKey(
+    c: Context
+  ): Promise<{ keyId: string; workspaceId: string; scopes: string[] } | null> {
+    const authHeader = c.req.header('authorization') ?? '';
+    if (!authHeader.startsWith('Bearer amk_')) return null;
+    const rawKey = authHeader.slice('Bearer '.length).trim();
+    if (rawKey.length < 16) return null;
+    const keyHash = sha256Hex(rawKey);
+    const [row] = await this.db
+      .select({
+        id: apiKeys.id,
+        workspaceId: apiKeys.workspaceId,
+        scopes: apiKeys.scopes,
+      })
+      .from(apiKeys)
+      .where(and(eq(apiKeys.keyHash, keyHash), isNull(apiKeys.revokedAt)))
+      .limit(1);
+    if (!row) return null;
+    void this.db
+      .update(apiKeys)
+      .set({ lastUsedAt: new Date() })
+      .where(eq(apiKeys.id, row.id))
+      .catch(() => undefined);
+    return {
+      keyId: row.id,
+      workspaceId: row.workspaceId,
+      scopes: Array.isArray(row.scopes) ? row.scopes : [],
     };
   }
 

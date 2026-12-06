@@ -49,6 +49,7 @@ export interface AppConfig {
   port: number;
   appUrl: string;
   corsOrigin: string;
+  trustProxy: boolean;
   databaseUrl: string;
   encryptionKeyHex: string;
   sessionSecret: string;
@@ -71,8 +72,11 @@ export interface AppConfig {
     frontendApi?: string;
     jwksUrl?: string;
     issuer?: string;
+    authorizedParties?: string[];
   };
   allowMockProvider: boolean;
+  /** Optional temporary recovery password for self-hosted owner accounts */
+  adminRecoveryPassword?: string;
   /** Test-only escape hatch for multi-user self-hosted E2E scenarios; always false in dev/prod */
   allowMultiSignupInTest?: boolean;
   pgbossSchema?: string;
@@ -112,6 +116,7 @@ export function loadConfig(): AppConfig {
     port: Number(process.env.PORT ?? 3000),
     appUrl: process.env.APP_URL ?? 'http://127.0.0.1:3000',
     corsOrigin: process.env.CORS_ORIGIN ?? 'http://127.0.0.1:5173',
+    trustProxy: process.env.TRUST_PROXY === 'true',
     databaseUrl,
     encryptionKeyHex: resolveSecret('ENCRYPTION_KEY', 64),
     sessionSecret: resolveSecret('SESSION_SECRET', 32),
@@ -138,8 +143,14 @@ export function loadConfig(): AppConfig {
             frontendApi: clerkFrontendApi,
             jwksUrl: process.env.CLERK_JWKS_URL || undefined,
             issuer: process.env.CLERK_ISSUER || undefined,
+            authorizedParties: process.env.CLERK_AUTHORIZED_PARTIES
+              ? process.env.CLERK_AUTHORIZED_PARTIES.split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              : undefined,
           }
         : undefined,
     allowMockProvider: nodeEnv === 'test' || process.env.ALLOW_MOCK_AI === 'true',
+    adminRecoveryPassword: process.env.ADMIN_RECOVERY_PASSWORD?.trim() || undefined,
   };
 }

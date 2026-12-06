@@ -26,15 +26,20 @@ function Command({ className, ...props }: React.ComponentProps<typeof CommandPri
 function CommandDialog({
   title = 'Command Palette',
   description = 'Search sections and agents',
+  contentClassName,
   children,
   ...props
 }: React.ComponentProps<typeof Dialog> & {
   title?: string;
   description?: string;
+  contentClassName?: string;
 }) {
   return (
     <Dialog {...props}>
-      <DialogContent className="overflow-hidden p-0 max-w-md gap-0" showCloseButton={false}>
+      <DialogContent
+        className={cn('overflow-hidden p-0 max-w-md gap-0', contentClassName)}
+        showCloseButton={false}
+      >
         <DialogHeader className="sr-only">
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>

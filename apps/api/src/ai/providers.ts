@@ -4,15 +4,88 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { embed, embedMany, type LanguageModelV1 } from 'ai';
-import type { AIProvider } from '@askmink/shared';
+import type { AIProvider, ReasoningEffort } from '@askmink/shared';
 import { DEFAULT_MODELS } from '@askmink/shared';
 import type { AppConfig } from '../config.js';
+import { createSsrfSafeFetch } from '../security/ssrf.js';
 
 export interface ResolvedProviderCredentials {
   provider: AIProvider;
   apiKey: string;
   baseUrl?: string | null;
   model: string;
+  reasoningEffort?: ReasoningEffort | null;
+}
+
+const THINKING_BUDGET_BY_EFFORT: Record<ReasoningEffort, number> = {
+  none: 0,
+  minimal: 1024,
+  low: 2048,
+  medium: 8192,
+  high: 16384,
+  xhigh: 24576,
+  max: 32768,
+};
+
+function mapOpenAIReasoningEffort(
+  effort?: ReasoningEffort | null
+): 'low' | 'medium' | 'high' | undefined {
+  if (!effort || effort === 'none') return undefined;
+  if (effort === 'minimal') return 'low';
+  if (effort === 'xhigh' || effort === 'max') return 'high';
+  return effort;
+}
+
+function createReasoningFetch(
+  baseFetch: typeof fetch,
+  effort?: ReasoningEffort | null
+): typeof fetch {
+  if (!effort) return baseFetch;
+  return async (input, init) => {
+    if (init?.body && typeof init.body === 'string') {
+      try {
+        const parsed = JSON.parse(init.body);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          parsed.reasoning_effort = effort;
+          return baseFetch(input, { ...init, body: JSON.stringify(parsed) });
+        }
+      } catch {
+        // Ignore non-JSON body
+      }
+    }
+    return baseFetch(input, init);
+  };
+}
+
+export function buildChatProviderOptions(
+  creds: ResolvedProviderCredentials
+): Record<string, Record<string, any>> | undefined {
+  const effort = creds.reasoningEffort;
+  if (!effort) return undefined;
+
+  if (creds.provider === 'anthropic') {
+    if (effort === 'none') return undefined;
+    return {
+      anthropic: {
+        thinking: {
+          type: 'enabled',
+          budgetTokens: THINKING_BUDGET_BY_EFFORT[effort],
+        },
+      },
+    };
+  }
+
+  if (creds.provider === 'google') {
+    return {
+      google: {
+        thinkingConfig: {
+          thinkingBudget: THINKING_BUDGET_BY_EFFORT[effort],
+        },
+      },
+    };
+  }
+
+  return undefined;
 }
 
 // Deterministic semantic-ish vector for local/E2E tests without external API keys.
@@ -63,12 +136,15 @@ export function buildChatModel(
   creds: ResolvedProviderCredentials,
   config: AppConfig
 ): LanguageModelV1 {
+  const safeFetch = createSsrfSafeFetch({ allowLoopbackForTest: config.nodeEnv === 'test' });
+  const reasoningFetch = createReasoningFetch(safeFetch, creds.reasoningEffort);
   switch (creds.provider) {
     case 'vercel-ai-gateway': {
       const gateway = createOpenAICompatible({
         name: 'vercel-ai-gateway',
         apiKey: creds.apiKey,
         baseURL: creds.baseUrl || config.aiGatewayBaseUrl || DEFAULT_MODELS.gatewayBaseUrl,
+        fetch: reasoningFetch,
       });
       return gateway.chatModel(creds.model);
     }
@@ -76,13 +152,16 @@ export function buildChatModel(
       const openai = createOpenAI({
         apiKey: creds.apiKey,
         baseURL: creds.baseUrl || undefined,
+        fetch: safeFetch,
       });
-      return openai.chat(creds.model);
+      const openaiEffort = mapOpenAIReasoningEffort(creds.reasoningEffort);
+      return openai.chat(creds.model, openaiEffort ? { reasoningEffort: openaiEffort } : undefined);
     }
     case 'anthropic': {
       const anthropic = createAnthropic({
         apiKey: creds.apiKey,
         baseURL: creds.baseUrl || undefined,
+        fetch: safeFetch,
       });
       return anthropic(creds.model);
     }
@@ -90,6 +169,7 @@ export function buildChatModel(
       const google = createGoogleGenerativeAI({
         apiKey: creds.apiKey,
         baseURL: creds.baseUrl || undefined,
+        fetch: safeFetch,
       });
       return google(creds.model);
     }
@@ -98,6 +178,7 @@ export function buildChatModel(
         name: 'openrouter',
         apiKey: creds.apiKey,
         baseURL: creds.baseUrl || 'https://openrouter.ai/api/v1',
+        fetch: reasoningFetch,
       });
       return openrouter.chatModel(creds.model);
     }
@@ -106,6 +187,7 @@ export function buildChatModel(
         name: 'openai-compatible',
         apiKey: creds.apiKey,
         baseURL: creds.baseUrl || 'http://127.0.0.1:11434/v1',
+        fetch: reasoningFetch,
       });
       return compat.chatModel(creds.model);
     }
@@ -140,6 +222,7 @@ export async function generateEmbeddings(
     );
   }
 
+  const safeFetch = createSsrfSafeFetch({ allowLoopbackForTest: config.nodeEnv === 'test' });
   let embeddingModel;
   switch (creds.provider) {
     case 'vercel-ai-gateway': {
@@ -147,6 +230,7 @@ export async function generateEmbeddings(
         name: 'vercel-ai-gateway',
         apiKey: creds.apiKey,
         baseURL: creds.baseUrl || config.aiGatewayBaseUrl || DEFAULT_MODELS.gatewayBaseUrl,
+        fetch: safeFetch,
       });
       embeddingModel = gateway.textEmbeddingModel(creds.model);
       break;
@@ -155,6 +239,7 @@ export async function generateEmbeddings(
       const openai = createOpenAI({
         apiKey: creds.apiKey,
         baseURL: creds.baseUrl || undefined,
+        fetch: safeFetch,
       });
       embeddingModel = openai.embedding(creds.model);
       break;
@@ -163,6 +248,7 @@ export async function generateEmbeddings(
       const google = createGoogleGenerativeAI({
         apiKey: creds.apiKey,
         baseURL: creds.baseUrl || undefined,
+        fetch: safeFetch,
       });
       embeddingModel = google.textEmbeddingModel(creds.model);
       break;
@@ -172,6 +258,7 @@ export async function generateEmbeddings(
         name: 'openrouter',
         apiKey: creds.apiKey,
         baseURL: creds.baseUrl || 'https://openrouter.ai/api/v1',
+        fetch: safeFetch,
       });
       embeddingModel = openrouter.textEmbeddingModel(creds.model);
       break;
@@ -181,6 +268,7 @@ export async function generateEmbeddings(
         name: 'openai-compatible',
         apiKey: creds.apiKey,
         baseURL: creds.baseUrl || 'http://127.0.0.1:11434/v1',
+        fetch: safeFetch,
       });
       embeddingModel = compat.textEmbeddingModel(creds.model);
       break;

@@ -24,7 +24,7 @@ function AlertDialogOverlay({
   return (
     <AlertDialogPrimitive.Overlay
       data-slot="alert-dialog-overlay"
-      className={cn('fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px]', className)}
+      className={cn('dialog-overlay-anim fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px]', className)}
       {...props}
     />
   );
@@ -40,7 +40,7 @@ function AlertDialogContent({
       <AlertDialogPrimitive.Content
         data-slot="alert-dialog-content"
         className={cn(
-          'bg-background fixed top-[50%] left-[50%] z-50 grid w-[calc(100%-2rem)] max-w-md translate-x-[-50%] translate-y-[-50%] gap-4 rounded-xl border border-border p-6 shadow-2xl',
+          'dialog-content-anim bg-background fixed top-[50%] left-[50%] z-50 grid w-[calc(100%-2rem)] max-w-md translate-x-[-50%] translate-y-[-50%] gap-4 rounded-xl border border-border p-6 shadow-2xl',
           className
         )}
         {...props}

@@ -19,7 +19,6 @@ import {
   Wrench,
 } from 'lucide-react';
 import { DEFAULT_SYSTEM_PROMPTS_BY_LANG, type SupportedLanguage } from '@askmink/shared';
-import { apiRequest } from '@/lib/api';
 import { getAgentTemplates } from '@/lib/workflow';
 import { cn } from '@/lib/utils';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -27,10 +26,13 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
+import { BackgroundSyncIndicator, Skeleton } from '@/components/ui/skeleton';
 
 interface OverviewViewProps {
   agent: any;
   overview: any;
+  overviewLoading?: boolean;
+  overviewValidating?: boolean;
   lang: SupportedLanguage;
   t: Record<string, string>;
   onNavigate: (tab: string) => void;
@@ -43,22 +45,34 @@ const LOCALE_MAP: Record<SupportedLanguage, string> = {
   es: 'es-ES',
 };
 
+const STARTER_PROMPTS_SET = new Set<string>([
+  ...Object.values(DEFAULT_SYSTEM_PROMPTS_BY_LANG).map((p) => p.trim()),
+  ...(['en', 'pt', 'es'] as SupportedLanguage[]).flatMap((l) =>
+    getAgentTemplates(l).map((tpl) => tpl.systemPrompt.trim())
+  ),
+]);
+
 export function OverviewView({
   agent,
   overview,
+  overviewLoading = false,
+  overviewValidating = false,
   lang,
   t,
   onNavigate,
   onOpenEmbed,
 }: OverviewViewProps) {
-  const [recentConversations, setRecentConversations] = useState<any[]>([]);
-  const [recentLeads, setRecentLeads] = useState<any[]>([]);
-  const [aiStatus, setAiStatus] = useState({
+  const sideLoading = overviewLoading && !overview;
+  const sideValidating = overviewValidating;
+  const recentConversations: any[] = overview?.recentConversations || [];
+  const recentLeads: any[] = overview?.recentLeads || [];
+  const aiStatus = overview?.aiStatus || {
     gateway: false,
     keys: 0,
     chatModel: agent.chatModel,
     embeddingModel: agent.embeddingModel,
-  });
+  };
+
   const [checklistHidden, setChecklistHidden] = useState<boolean>(() => {
     try {
       return localStorage.getItem(`askmink_checklist_hidden_${agent.id}`) === '1';
@@ -73,35 +87,6 @@ export function OverviewView({
     } catch {
       setChecklistHidden(false);
     }
-    let cancelled = false;
-    Promise.all([
-      apiRequest<{ items: any[] }>(`/api/agents/${agent.id}/conversations`).catch(() => ({
-        items: [],
-      })),
-      apiRequest<{ items: any[] }>(`/api/agents/${agent.id}/leads`).catch(() => ({
-        items: [],
-      })),
-      fetch('/health')
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      apiRequest<{ settings: any; keys: any[] }>('/api/account/ai-settings').catch(() => ({
-        settings: null,
-        keys: [],
-      })),
-    ]).then(([convs, leadsRes, health, aiRes]) => {
-      if (cancelled) return;
-      setRecentConversations((convs.items || []).slice(0, 4));
-      setRecentLeads((leadsRes.items || []).slice(0, 4));
-      setAiStatus({
-        gateway: Boolean(health?.defaults?.gatewayConfigured || aiRes?.settings?.gatewayConfigured),
-        keys: (aiRes?.keys || []).length,
-        chatModel: aiRes?.settings?.chatModel || agent.chatModel,
-        embeddingModel: aiRes?.settings?.embeddingModel || agent.embeddingModel,
-      });
-    });
-    return () => {
-      cancelled = true;
-    };
   }, [agent.id]);
 
   const kpis = overview?.kpis ?? { conversations: 0, openTickets: 0, bookings: 0, leads: 0 };
@@ -130,14 +115,8 @@ export function OverviewView({
   }
 
   const trimmedPrompt = (agent.systemPrompt || '').trim();
-  const starterPrompts = new Set<string>([
-    ...Object.values(DEFAULT_SYSTEM_PROMPTS_BY_LANG).map((p) => p.trim()),
-    ...(['en', 'pt', 'es'] as SupportedLanguage[]).flatMap((l) =>
-      getAgentTemplates(l).map((tpl) => tpl.systemPrompt.trim())
-    ),
-  ]);
   const behaviorDone =
-    behaviorEdited || (trimmedPrompt.length > 0 && !starterPrompts.has(trimmedPrompt));
+    behaviorEdited || (trimmedPrompt.length > 0 && !STARTER_PROMPTS_SET.has(trimmedPrompt));
 
   const aiReady = aiStatus.gateway || aiStatus.keys > 0;
 
@@ -221,7 +200,7 @@ export function OverviewView({
   }
 
   return (
-    <div className="flex flex-1 min-h-0 overflow-hidden">
+    <div className="page-enter flex flex-1 min-h-0 overflow-hidden">
       {/* Center Dashboard Column */}
       <div className="flex-1 overflow-y-auto sidebar-scroll">
         <div className="max-w-6xl mx-auto p-5 lg:p-6 space-y-6">
@@ -236,6 +215,10 @@ export function OverviewView({
                   <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
                   {t.online}
                 </Badge>
+                <BackgroundSyncIndicator
+                  active={(overviewValidating || sideValidating) && !overviewLoading && !sideLoading}
+                  label={t.syncing}
+                />
               </div>
               <p className="text-xs text-muted-foreground mt-1">{t.overviewSubtitle}</p>
             </div>
@@ -440,7 +423,11 @@ export function OverviewView({
                     </span>
                   </div>
                   <div className="mt-3 text-2xl font-semibold text-foreground tabular-nums">
-                    {Number(card.value).toLocaleString(locale)}
+                    {overviewLoading && !overview ? (
+                      <Skeleton className="h-7 w-12" />
+                    ) : (
+                      Number(card.value).toLocaleString(locale)
+                    )}
                   </div>
                   <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                     <span className="min-w-0 flex-1 whitespace-normal leading-snug">{card.sub}</span>
@@ -660,7 +647,19 @@ export function OverviewView({
                 {t.viewAll}
               </Button>
             </div>
-            {recentTickets.length === 0 ? (
+            {overviewLoading && !overview ? (
+              <div className="divide-y divide-border" aria-busy="true">
+                {[0, 1, 2].map((idx) => (
+                  <div key={idx} className="px-5 py-3 flex items-center justify-between gap-3">
+                    <div className="space-y-1.5 flex-1">
+                      <Skeleton className="h-3.5 w-44" />
+                      <Skeleton className="h-3 w-32" />
+                    </div>
+                    <Skeleton className="h-5 w-16 rounded-full" />
+                  </div>
+                ))}
+              </div>
+            ) : recentTickets.length === 0 ? (
               <div className="px-5 py-8 text-center space-y-2">
                 <div className="size-9 rounded-xl bg-muted text-muted-foreground mx-auto flex items-center justify-center">
                   <LifeBuoy className="size-4" aria-hidden="true" />
@@ -762,7 +761,19 @@ export function OverviewView({
               {t.viewAll}
             </Button>
           </div>
-          {recentConversations.length === 0 ? (
+          {sideLoading ? (
+            <div className="space-y-2" aria-busy="true">
+              {[0, 1].map((idx) => (
+                <div key={idx} className="flex items-center gap-2.5 p-2">
+                  <Skeleton className="size-8 rounded-lg shrink-0" />
+                  <div className="flex-1 space-y-1.5">
+                    <Skeleton className="h-3.5 w-32" />
+                    <Skeleton className="h-3 w-16" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : recentConversations.length === 0 ? (
             <p className="text-xs text-muted-foreground">{t.noConversationsYet}</p>
           ) : (
             <ul className="space-y-1.5">
@@ -810,7 +821,19 @@ export function OverviewView({
               {t.viewAll}
             </Button>
           </div>
-          {recentLeads.length === 0 ? (
+          {sideLoading ? (
+            <div className="space-y-2" aria-busy="true">
+              {[0, 1].map((idx) => (
+                <div key={idx} className="flex items-center gap-2.5 p-2">
+                  <Skeleton className="size-8 rounded-lg shrink-0" />
+                  <div className="flex-1 space-y-1.5">
+                    <Skeleton className="h-3.5 w-28" />
+                    <Skeleton className="h-3 w-36" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : recentLeads.length === 0 ? (
             <p className="text-xs text-muted-foreground">{t.noClientsYet}</p>
           ) : (
             <ul className="space-y-1.5">
@@ -855,7 +878,19 @@ export function OverviewView({
               {t.viewAll}
             </Button>
           </div>
-          {upcomingBookings.length === 0 ? (
+          {overviewLoading && !overview ? (
+            <div className="space-y-2" aria-busy="true">
+              {[0, 1].map((idx) => (
+                <div key={idx} className="flex items-center gap-2.5 p-2">
+                  <Skeleton className="size-8 rounded-lg shrink-0" />
+                  <div className="flex-1 space-y-1.5">
+                    <Skeleton className="h-3.5 w-28" />
+                    <Skeleton className="h-3 w-36" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : upcomingBookings.length === 0 ? (
             <p className="text-xs text-muted-foreground">{t.noBookingsYet}</p>
           ) : (
             <ul className="space-y-1.5">

@@ -42,16 +42,46 @@ export function chunkText(text: string, maxChars = 1000, overlap = 150): string[
   return chunks.filter((c) => c.length > 0);
 }
 
+const MAX_EXTRACTED_CHARS = 2_000_000;
+const MAX_CHUNKS_PER_SOURCE = 2_000;
+
 export async function extractFileText(buffer: Buffer, extension: string): Promise<string> {
   if (extension === '.pdf') {
     const result = await extractText(new Uint8Array(buffer), { mergePages: true });
-    return typeof result.text === 'string' ? result.text : (result.text as string[]).join('\n\n');
+    const text =
+      typeof result.text === 'string' ? result.text : (result.text as string[]).join('\n\n');
+    return text.slice(0, MAX_EXTRACTED_CHARS);
   }
-  return buffer.toString('utf8');
+  return buffer.toString('utf8').slice(0, MAX_EXTRACTED_CHARS);
+}
+
+function extractJsonTextStrings(value: unknown, out: string[], depth = 0): void {
+  if (depth > 8 || out.length > 200) return;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (
+      trimmed.length >= 20 &&
+      !/^https?:\/\//i.test(trimmed) &&
+      !/^[a-z0-9_-]+$/i.test(trimmed)
+    ) {
+      out.push(trimmed);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) extractJsonTextStrings(item, out, depth + 1);
+    return;
+  }
+  if (value && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k === 'buildId' || k === 'assetPrefix' || k === 'scriptLoader') continue;
+      extractJsonTextStrings(v, out, depth + 1);
+    }
+  }
 }
 
 export function stripHtmlToText(html: string): string {
-  return html
+  const visible = html
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
@@ -66,6 +96,92 @@ export function stripHtmlToText(html: string): string {
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+
+  if (visible.length >= 250) {
+    return visible;
+  }
+
+  // Fallback for SPA / JS-rendered sites: extract meta tags, noscript, JSON-LD, and __NEXT_DATA__
+  const extraParts: string[] = [];
+  if (visible) extraParts.push(visible);
+
+  const metaMatches = html.matchAll(
+    /<meta[^>]+(?:name|property)=["'](?:description|og:title|og:description|twitter:description)["'][^>]+content=["']([^"']+)["']/gi
+  );
+  for (const m of metaMatches) {
+    if (m[1]?.trim()) extraParts.push(m[1].trim());
+  }
+
+  const noscriptMatches = html.matchAll(/<noscript[^>]*>([\s\S]*?)<\/noscript>/gi);
+  for (const m of noscriptMatches) {
+    const cleaned = m[1]?.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (cleaned && cleaned.length >= 20) extraParts.push(cleaned);
+  }
+
+  const nextDataMatch = html.match(/<script[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
+  if (nextDataMatch?.[1]) {
+    try {
+      const parsed = JSON.parse(nextDataMatch[1]);
+      extractJsonTextStrings(parsed, extraParts);
+    } catch {
+      // Ignore malformed JSON
+    }
+  }
+
+  const ldMatches = html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
+  for (const m of ldMatches) {
+    if (m[1]) {
+      try {
+        extractJsonTextStrings(JSON.parse(m[1]), extraParts);
+      } catch {
+        // Ignore malformed JSON-LD
+      }
+    }
+  }
+
+  return Array.from(new Set(extraParts)).join('\n\n').trim();
+}
+
+async function collectSitemapUrls(
+  sitemapXml: string,
+  maxPages: number,
+  allowLoopbackForTest: boolean,
+  depth = 0
+): Promise<string[]> {
+  if (/<sitemapindex[\s>]/i.test(sitemapXml) && depth < 2) {
+    const childSitemaps = Array.from(sitemapXml.matchAll(/<loc>(.*?)<\/loc>/gi))
+      .map((m) => m[1]?.trim())
+      .filter((u): u is string => Boolean(u))
+      .slice(0, 5);
+    const urls: string[] = [];
+    for (const childUrl of childSitemaps) {
+      if (urls.length >= maxPages) break;
+      try {
+        const child = await safeFetch(childUrl, {
+          timeoutMs: 10_000,
+          maxBytes: 2 * 1024 * 1024,
+          allowLoopbackForTest,
+        });
+        if (child.status >= 200 && child.status < 300) {
+          const nested = await collectSitemapUrls(
+            child.bodyText,
+            maxPages - urls.length,
+            allowLoopbackForTest,
+            depth + 1
+          );
+          urls.push(...nested);
+        }
+      } catch {
+        // Skip unreachable child sitemap
+      }
+    }
+    return urls.slice(0, maxPages);
+  }
+
+  return Array.from(sitemapXml.matchAll(/<loc>(.*?)<\/loc>/gi))
+    .map((m) => m[1]?.trim())
+    .filter((u): u is string => Boolean(u))
+    .slice(0, maxPages);
 }
 
 export async function crawlKnowledgeUrl(
@@ -84,32 +200,40 @@ export async function crawlKnowledgeUrl(
   }
 
   if (crawlType === 'sitemap') {
-    const locMatches = Array.from(bodyText.matchAll(/<loc>(.*?)<\/loc>/gi))
-      .map((m) => m[1]?.trim())
-      .filter((u): u is string => Boolean(u))
-      .slice(0, maxPages);
+    const locMatches = await collectSitemapUrls(bodyText, maxPages, allowLoopbackForTest);
 
+    // Fetch sitemap pages with bounded concurrency (4) instead of sequential awaits
     const results: Array<{ url: string; title: string; content: string }> = [];
-    for (const pageUrl of locMatches) {
-      try {
-        const page = await safeFetch(pageUrl, {
-          timeoutMs: 10_000,
-          maxBytes: 1024 * 1024,
-          allowLoopbackForTest,
-        });
-        if (page.status >= 200 && page.status < 300) {
-          const titleMatch = page.bodyText.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-          const content = stripHtmlToText(page.bodyText);
-          if (content.length >= 20) {
-            results.push({
-              url: pageUrl,
-              title: titleMatch?.[1]?.trim() || pageUrl,
-              content,
+    const CONCURRENCY = 4;
+    for (let i = 0; i < locMatches.length; i += CONCURRENCY) {
+      const batch = locMatches.slice(i, i + CONCURRENCY);
+      const batchResults = await Promise.all(
+        batch.map(async (pageUrl) => {
+          try {
+            const page = await safeFetch(pageUrl, {
+              timeoutMs: 10_000,
+              maxBytes: 1024 * 1024,
+              allowLoopbackForTest,
             });
+            if (page.status >= 200 && page.status < 300) {
+              const titleMatch = page.bodyText.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+              const content = stripHtmlToText(page.bodyText);
+              if (content.length >= 20) {
+                return {
+                  url: pageUrl,
+                  title: titleMatch?.[1]?.trim() || pageUrl,
+                  content,
+                };
+              }
+            }
+          } catch {
+            // Skip individual failed/blocked pages in sitemap
           }
-        }
-      } catch {
-        // Skip individual failed/blocked pages in sitemap
+          return null;
+        })
+      );
+      for (const item of batchResults) {
+        if (item) results.push(item);
       }
     }
     return results;
@@ -147,7 +271,9 @@ export async function indexDocumentChunks(params: {
     const parts = chunkText(doc.content);
     for (const part of parts) {
       allChunks.push({ content: part, title: doc.title, url: doc.url });
+      if (allChunks.length >= MAX_CHUNKS_PER_SOURCE) break;
     }
+    if (allChunks.length >= MAX_CHUNKS_PER_SOURCE) break;
   }
 
   if (allChunks.length === 0) {
@@ -174,25 +300,40 @@ export async function indexDocumentChunks(params: {
     await client.query('BEGIN');
     await client.query('DELETE FROM knowledge_chunks WHERE source_id = $1', [sourceId]);
 
-    for (let i = 0; i < allChunks.length; i++) {
-      const chunk = allChunks[i]!;
-      const vec = vectors[i]!;
-      const vectorLiteral = `[${vec.join(',')}]`;
+    // Batch insert chunks via unnest (100 rows/query instead of 1 query per chunk)
+    const INSERT_BATCH_SIZE = 100;
+    for (let start = 0; start < allChunks.length; start += INSERT_BATCH_SIZE) {
+      const end = Math.min(allChunks.length, start + INSERT_BATCH_SIZE);
+      const indices: number[] = [];
+      const contents: string[] = [];
+      const metas: string[] = [];
+      const vectorLiterals: string[] = [];
+
+      for (let i = start; i < end; i++) {
+        const chunk = allChunks[i]!;
+        const vec = vectors[i]!;
+        indices.push(i);
+        contents.push(chunk.content);
+        metas.push(JSON.stringify({ title: chunk.title, url: chunk.url }));
+        vectorLiterals.push(`[${vec.join(',')}]`);
+      }
+
       await client.query(
         `INSERT INTO knowledge_chunks
           (workspace_id, agent_id, source_id, chunk_index, content, metadata, embedding, embedding_model, embedding_dimensions, search_vector)
-         VALUES
-          ($1, $2, $3, $4, $5, $6::jsonb, $7::vector, $8, $9, to_tsvector('simple', $5))`,
+         SELECT
+           $1, $2, $3, u.chunk_idx, u.content, u.meta::jsonb, u.emb::vector, $4, $5, to_tsvector('simple', u.content)
+         FROM unnest($6::int[], $7::text[], $8::text[], $9::text[]) AS u(chunk_idx, content, meta, emb)`,
         [
           workspaceId,
           agentId,
           sourceId,
-          i,
-          chunk.content,
-          JSON.stringify({ title: chunk.title, url: chunk.url }),
-          vectorLiteral,
           embeddingCreds.model,
           dimensions,
+          indices,
+          contents,
+          metas,
+          vectorLiterals,
         ]
       );
     }
@@ -252,8 +393,9 @@ export async function hybridSearchKnowledge(params: {
   const vectorRanks = new Map<string, { rank: number; row: any }>();
   const lexicalRanks = new Map<string, { rank: number; row: any }>();
 
-  // 1. Semantic search using pgvector (native multi-dimension + partial HNSW index when standard)
-  if (embeddingCreds) {
+  // Run semantic search (external embedding API + pgvector) and lexical FTS in parallel
+  const semanticPromise = (async () => {
+    if (!embeddingCreds) return;
     try {
       const { embeddings, dimensions } = await generateEmbeddings([query], embeddingCreds, config);
       const queryVec = embeddings[0];
@@ -285,24 +427,30 @@ export async function hybridSearchKnowledge(params: {
     } catch (err) {
       console.warn('[rag] Semantic search skipped due to embedding error:', (err as Error).message);
     }
-  }
+  })();
 
-  // 2. Lexical exact search using PostgreSQL tsvector (handles SKUs, error codes, exact technical names)
-  const lexRes = await pool.query(
-    `SELECT kc.id, kc.source_id, kc.content, kc.metadata, ks.title AS source_title, ks.source_url,
-            ts_rank_cd(kc.search_vector, websearch_to_tsquery('simple', $3)) AS lex_score
-     FROM knowledge_chunks kc
-     JOIN knowledge_sources ks ON ks.id = kc.source_id
-     WHERE kc.workspace_id = $1
-       AND kc.agent_id = $2
-       AND kc.search_vector @@ websearch_to_tsquery('simple', $3)
-     ORDER BY lex_score DESC
-     LIMIT $4`,
-    [workspaceId, agentId, query, topK * 3]
-  );
-  lexRes.rows.forEach((row, idx) => {
-    lexicalRanks.set(row.id, { rank: idx + 1, row });
-  });
+  const lexicalPromise = pool
+    .query(
+      `WITH tsq AS (SELECT websearch_to_tsquery('simple', $3) AS q)
+       SELECT kc.id, kc.source_id, kc.content, kc.metadata, ks.title AS source_title, ks.source_url,
+              ts_rank_cd(kc.search_vector, tsq.q) AS lex_score
+       FROM knowledge_chunks kc
+       CROSS JOIN tsq
+       JOIN knowledge_sources ks ON ks.id = kc.source_id
+       WHERE kc.workspace_id = $1
+         AND kc.agent_id = $2
+         AND kc.search_vector @@ tsq.q
+       ORDER BY lex_score DESC
+       LIMIT $4`,
+      [workspaceId, agentId, query, topK * 3]
+    )
+    .then((lexRes) => {
+      lexRes.rows.forEach((row, idx) => {
+        lexicalRanks.set(row.id, { rank: idx + 1, row });
+      });
+    });
+
+  await Promise.all([semanticPromise, lexicalPromise]);
 
   // 3. Reciprocal Rank Fusion (RRF)
   const allIds = new Set([...vectorRanks.keys(), ...lexicalRanks.keys()]);

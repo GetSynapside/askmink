@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, useTransition } from 'react';
 import {
   Blocks,
   BookOpen,
@@ -7,6 +7,7 @@ import {
   Calendar,
   Check,
   ChevronsUpDown,
+  Clock,
   Code2,
   Copy,
   Database,
@@ -41,15 +42,17 @@ import {
   type AuthSessionResponse,
   type WorkspaceSummary,
 } from '@/lib/api';
+import { clearQueryCache, useCachedQuery } from '@/lib/query-cache';
 import { DICT } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { AskminkLogo } from '@/components/AskminkLogo';
-import { useCloudAuth } from '@/components/CloudAuthBridge';
+import { useCloudAuth } from '@/lib/cloud-auth';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Spinner } from '@/components/ui/spinner';
 import {
   Dialog,
   DialogContent,
@@ -88,27 +91,119 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command';
-import { AuthScreen } from '@/components/AuthScreen';
-import { InviteAcceptScreen } from '@/components/InviteAcceptScreen';
-import { TeamView } from '@/components/TeamView';
-import { OverviewView } from '@/components/OverviewView';
-import { BehaviorView } from '@/components/BehaviorView';
-import { PlaygroundView } from '@/components/PlaygroundView';
-import { WidgetStudioView } from '@/components/WidgetStudioView';
-import { AgentOnboardingFlow } from '@/components/AgentOnboardingFlow';
-import {
-  AccountProfileView,
-  AccountSettingsView,
-  InboxView,
-  KnowledgeView,
-  LeadsView,
-  ProductsView,
-  ScheduleView,
-  SettingsByokView,
-  TicketsView,
-  ToolsMcpView,
-  WebhooksView,
-} from '@/components/ManagementViews';
+const loadManagementViews = () => import('@/components/ManagementViews');
+const loadOverviewView = () => import('@/components/OverviewView');
+const loadBehaviorView = () => import('@/components/BehaviorView');
+const loadPlaygroundView = () => import('@/components/PlaygroundView');
+const loadWidgetStudioView = () => import('@/components/WidgetStudioView');
+const loadTeamView = () => import('@/components/TeamView');
+
+const AuthScreen = lazy(() =>
+  import('@/components/AuthScreen').then((m) => ({ default: m.AuthScreen }))
+);
+const InviteAcceptScreen = lazy(() =>
+  import('@/components/InviteAcceptScreen').then((m) => ({ default: m.InviteAcceptScreen }))
+);
+const TeamView = lazy(() => loadTeamView().then((m) => ({ default: m.TeamView })));
+const OverviewView = lazy(() => loadOverviewView().then((m) => ({ default: m.OverviewView })));
+const BehaviorView = lazy(() => loadBehaviorView().then((m) => ({ default: m.BehaviorView })));
+const PlaygroundView = lazy(() =>
+  loadPlaygroundView().then((m) => ({ default: m.PlaygroundView }))
+);
+const WidgetStudioView = lazy(() =>
+  loadWidgetStudioView().then((m) => ({ default: m.WidgetStudioView }))
+);
+const AgentOnboardingFlow = lazy(() =>
+  import('@/components/AgentOnboardingFlow').then((m) => ({ default: m.AgentOnboardingFlow }))
+);
+const AccountProfileView = lazy(() =>
+  loadManagementViews().then((m) => ({ default: m.AccountProfileView }))
+);
+const AccountSettingsView = lazy(() =>
+  loadManagementViews().then((m) => ({ default: m.AccountSettingsView }))
+);
+const InboxView = lazy(() => loadManagementViews().then((m) => ({ default: m.InboxView })));
+const KnowledgeView = lazy(() =>
+  loadManagementViews().then((m) => ({ default: m.KnowledgeView }))
+);
+const LeadsView = lazy(() => loadManagementViews().then((m) => ({ default: m.LeadsView })));
+const ProductsView = lazy(() =>
+  loadManagementViews().then((m) => ({ default: m.ProductsView }))
+);
+const ScheduleView = lazy(() =>
+  loadManagementViews().then((m) => ({ default: m.ScheduleView }))
+);
+const ScheduleRulesView = lazy(() =>
+  loadManagementViews().then((m) => ({ default: m.ScheduleRulesView }))
+);
+const SettingsByokView = lazy(() =>
+  loadManagementViews().then((m) => ({ default: m.SettingsByokView }))
+);
+const TicketsView = lazy(() => loadManagementViews().then((m) => ({ default: m.TicketsView })));
+const ToolsMcpView = lazy(() =>
+  loadManagementViews().then((m) => ({ default: m.ToolsMcpView }))
+);
+const WebhooksView = lazy(() =>
+  loadManagementViews().then((m) => ({ default: m.WebhooksView }))
+);
+
+const TAB_PREFETCHERS: Record<string, () => Promise<unknown>> = {
+  overview: loadOverviewView,
+  workflow: loadBehaviorView,
+  behavior: loadBehaviorView,
+  widget: loadWidgetStudioView,
+  playground: loadPlaygroundView,
+  inbox: loadManagementViews,
+  knowledge: loadManagementViews,
+  tools: loadManagementViews,
+  products: loadManagementViews,
+  schedule: loadManagementViews,
+  'schedule-rules': loadManagementViews,
+  tickets: loadManagementViews,
+  leads: loadManagementViews,
+  webhooks: loadManagementViews,
+  'account/byok': loadManagementViews,
+  'account/byok/chat': loadManagementViews,
+  'account/byok/embedding': loadManagementViews,
+  'account/settings': loadManagementViews,
+  'account/profile': loadManagementViews,
+  'account/team': loadTeamView,
+};
+
+function prefetchTabChunk(tabId: string) {
+  const loader = TAB_PREFETCHERS[tabId];
+  if (loader) {
+    void loader().catch(() => undefined);
+  }
+}
+
+function ViewLoadingFallback({ label }: { label?: string }) {
+  return (
+    <div
+      className="flex-1 min-h-[240px] flex items-center justify-center p-6"
+      aria-busy="true"
+    >
+      <Spinner size="md" label={label} />
+    </div>
+  );
+}
+
+function FullScreenLoadingFallback({ label }: { label?: string }) {
+  return (
+    <div
+      className="min-h-screen bg-background flex flex-col items-center justify-center gap-3 p-6"
+      aria-busy="true"
+    >
+      <div className="size-10 rounded-xl bg-white border border-border/70 flex items-center justify-center shadow-xs overflow-hidden">
+        <AskminkLogo className="size-8" />
+      </div>
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Spinner size="xs" decorative />
+        <span>{label || 'Loading Askmink...'}</span>
+      </div>
+    </div>
+  );
+}
 
 const LANG_STORAGE_KEY = 'askmink_ui_lang';
 const AGENT_STORAGE_KEY = 'askmink_active_agent';
@@ -140,7 +235,14 @@ function maskEmail(email?: string): string {
   return `${visible}***@${domain}`;
 }
 
-const ACCOUNT_TABS = new Set(['account/byok', 'account/settings', 'account/profile', 'account/team']);
+const ACCOUNT_TABS = new Set([
+  'account/byok',
+  'account/byok/chat',
+  'account/byok/embedding',
+  'account/settings',
+  'account/profile',
+  'account/team',
+]);
 
 const VALID_TABS = new Set([
   'overview',
@@ -153,10 +255,13 @@ const VALID_TABS = new Set([
   'tools',
   'products',
   'schedule',
+  'schedule-rules',
   'tickets',
   'leads',
   'webhooks',
   'account/byok',
+  'account/byok/chat',
+  'account/byok/embedding',
   'account/settings',
   'account/profile',
   'account/team',
@@ -186,8 +291,16 @@ function resolveInitialLanguage(): SupportedLanguage {
 function resolveTabFromLocation(): string {
   if (typeof window === 'undefined') return 'overview';
   const path = window.location.pathname.replace(/^\/+|\/+$/g, '');
-  if (path === 'account/byok' || path === 'byok') {
-    return 'account/byok';
+  if (path === 'account/byok/embedding' || path === 'byok/embedding') {
+    return 'account/byok/embedding';
+  }
+  if (
+    path === 'account/byok' ||
+    path === 'account/byok/chat' ||
+    path === 'byok' ||
+    path === 'byok/chat'
+  ) {
+    return 'account/byok/chat';
   }
   if (path === 'account/settings' || path === 'account/setting' || path === 'settings') {
     return 'account/settings';
@@ -215,6 +328,10 @@ function resolveAgentIdFromLocation(): string {
 
 export function App({ initialSession }: { initialSession?: AuthSessionResponse }) {
   const cloudAuth = useCloudAuth();
+  const [pendingConversationId, setPendingConversationId] = useState<string | null>(null);
+  const [pendingTicketId, setPendingTicketId] = useState<string | null>(null);
+  const [pendingLeadId, setPendingLeadId] = useState<string | null>(null);
+  const [pendingBookingId, setPendingBookingId] = useState<string | null>(null);
   const [appMode, setAppMode] = useState<'self-hosted' | 'cloud'>(
     initialSession?.mode ?? 'self-hosted'
   );
@@ -232,12 +349,16 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
   const [newWorkspaceName, setNewWorkspaceName] = useState('');
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const [user, setUser] = useState<any>(initialSession?.user ?? null);
-  const [checking, setChecking] = useState(true);
+  const [checking, setChecking] = useState<boolean>(
+    () => !(initialSession && initialSession.mode !== 'cloud')
+  );
+  const usedInitialSessionRef = useRef(false);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
+  const [switchingWorkspace, setSwitchingWorkspace] = useState(false);
   const [agents, setAgents] = useState<any[]>([]);
   const [activeAgentId, setActiveAgentIdState] = useState<string>(resolveAgentIdFromLocation);
-  const [overview, setOverview] = useState<any>(null);
   const [tab, setTabState] = useState<string>(resolveTabFromLocation);
+  const [isTabPending, startTabTransition] = useTransition();
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [pendingTab, setPendingTab] = useState<string | null>(null);
   const [savingPendingTab, setSavingPendingTab] = useState(false);
@@ -305,19 +426,25 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
       setPendingTab(safeTab);
       return;
     }
-    setTabState(safeTab);
+    prefetchTabChunk(safeTab);
     setMobileMenuOpen(false);
     updateBrowserUrl(safeTab, activeAgentId || undefined, false);
+    startTabTransition(() => {
+      setTabState(safeTab);
+    });
   }
 
   function confirmLeaveTab() {
     if (!pendingTab) return;
     const target = pendingTab;
+    prefetchTabChunk(target);
     setPendingTab(null);
     setHasUnsavedChanges(false);
-    setTabState(target);
     setMobileMenuOpen(false);
     updateBrowserUrl(target, activeAgentId || undefined, false);
+    startTabTransition(() => {
+      setTabState(target);
+    });
   }
 
   async function saveAndLeaveTab() {
@@ -338,6 +465,10 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
       setSavingPendingTab(false);
     }
   }
+
+  useEffect(() => {
+    prefetchTabChunk(tab);
+  }, [tab]);
 
   useEffect(() => {
     if (!hasUnsavedChanges) return;
@@ -388,7 +519,15 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
         id: 'workspace',
         label: t.settingsGroupWorkspace || t.workspaceLabel || 'Workspace',
         items: [
-          { id: 'account/byok', label: t.byokNavLabel || 'BYOK', icon: KeyRound },
+          {
+            id: 'account/byok/chat',
+            label: t.byokNavLabel || 'BYOK',
+            icon: KeyRound,
+            children: [
+              { id: 'account/byok/chat', label: t.byokChatSectionTitle || 'Chat' },
+              { id: 'account/byok/embedding', label: t.byokEmbeddingSectionTitle || 'Embedding' },
+            ],
+          },
           { id: 'account/settings', label: t.settingsNavLabel || 'Settings', icon: Settings },
         ],
       },
@@ -401,7 +540,8 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
     items: [
       { id: 'account/profile', label: t.profileNavLabel || 'Profile', icon: User },
       { id: 'account/team', label: t.teamNavLabel || 'Team', icon: UserPlus },
-      { id: 'account/byok', label: t.byokNavLabel || 'BYOK', icon: KeyRound },
+      { id: 'account/byok/chat', label: `${t.byokNavLabel || 'BYOK'} · ${t.byokChatSectionTitle || 'Chat'}`, icon: KeyRound },
+      { id: 'account/byok/embedding', label: `${t.byokNavLabel || 'BYOK'} · ${t.byokEmbeddingSectionTitle || 'Embedding'}`, icon: KeyRound },
       { id: 'account/settings', label: t.settingsNavLabel || 'Settings', icon: Settings },
       { id: 'webhooks', label: t.webhooks, icon: Webhook },
     ],
@@ -425,6 +565,13 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
       items: [{ id: 'leads', label: t.navLeads, icon: Users }],
     },
     {
+      id: 'schedule',
+      label: t.contextSchedule || t.schedule,
+      icon: Calendar,
+      defaultTab: 'schedule',
+      items: [{ id: 'schedule', label: t.schedule, icon: Calendar }],
+    },
+    {
       id: 'data',
       label: t.contextData || 'Information & Data',
       icon: Database,
@@ -433,7 +580,7 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
         { id: 'knowledge', label: t.knowledge, icon: BookOpen },
         { id: 'tools', label: t.tools, icon: Wrench },
         { id: 'products', label: t.products, icon: ShoppingBag },
-        { id: 'schedule', label: t.schedule, icon: Calendar },
+        { id: 'schedule-rules', label: t.scheduleRulesTitle || 'Weekly Rules', icon: Clock },
       ],
     },
   ];
@@ -491,6 +638,26 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
   useEffect(() => {
     if (cloudAuth.enabled && !cloudAuth.isLoaded) return;
     let cancelled = false;
+
+    // Self-hosted initialSession was already fetched in AppRoot: avoid redundant /api/auth/session request
+    if (!cloudAuth.enabled && initialSession && !usedInitialSessionRef.current) {
+      usedInitialSessionRef.current = true;
+      setChecking(false);
+      if (initialSession.authenticated && initialSession.user) {
+        if (initialSession.user.workspaceId) {
+          setActiveWorkspaceId(initialSession.user.workspaceId);
+        }
+        void loadAgents();
+      } else {
+        setUser(null);
+        setAgents([]);
+        setAgentsLoaded(false);
+      }
+      return () => {
+        cancelled = true;
+      };
+    }
+
     setChecking(true);
     fetchAuthSession(true)
       .then((res) => {
@@ -561,21 +728,17 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
     return () => window.removeEventListener('popstate', onPopState);
   }, [user]);
 
-  useEffect(() => {
-    if (!user || !agentsLoaded || !activeAgentId) {
-      setOverview(null);
-      return;
-    }
-    let cancelled = false;
-    apiRequest(`/api/agents/${activeAgentId}/overview`)
-      .then((data) => {
-        if (!cancelled) setOverview(data);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [user, agentsLoaded, activeAgentId, tab]);
+  const overviewKey =
+    user && agentsLoaded && activeAgentId ? `agents/${activeAgentId}/overview` : null;
+  const {
+    data: overview,
+    isLoading: overviewLoading,
+    isValidating: overviewValidating,
+  } = useCachedQuery<any>(
+    overviewKey,
+    () => apiRequest(`/api/agents/${activeAgentId}/overview`),
+    { enabled: tab === 'overview' }
+  );
 
   // Sync document language and page title
   useEffect(() => {
@@ -732,20 +895,22 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
 
   async function handleSwitchWorkspace(nextWorkspaceId: string) {
     if (!nextWorkspaceId || nextWorkspaceId === user?.workspaceId) return;
+    setSwitchingWorkspace(true);
     try {
       const res = await apiRequest<{ user: any; workspaces: WorkspaceSummary[] }>(
         `/api/workspaces/${nextWorkspaceId}/switch`,
         { method: 'POST' }
       );
+      clearQueryCache();
       setActiveWorkspaceId(res.user.workspaceId);
       setUser(res.user);
       setWorkspaces(res.workspaces || []);
-      setAgentsLoaded(false);
-      setOverview(null);
       await loadAgents('');
       handleSelectTab('overview');
     } catch {
       // Ignore switch errors
+    } finally {
+      setSwitchingWorkspace(false);
     }
   }
 
@@ -771,10 +936,10 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
     if (cloudAuth.enabled) {
       await cloudAuth.signOut().catch(() => undefined);
     }
+    clearQueryCache();
     setActiveWorkspaceId(null);
     setAgents([]);
     setAgentsLoaded(false);
-    setOverview(null);
     setWorkspaces([]);
     setUser(null);
     window.location.href = '/login';
@@ -795,88 +960,86 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
 
   if (inviteToken) {
     return (
-      <InviteAcceptScreen
-        token={inviteToken}
-        appMode={appMode}
-        lang={lang}
-        onChangeLang={setLang}
-        t={t}
-        onAccepted={async (u, wsList) => {
-          setInviteToken(null);
-          setWorkspaces(wsList);
-          setAgentsLoaded(false);
-          setUser(u);
-          if (typeof window !== 'undefined') {
-            window.history.replaceState({}, '', '/overview');
-          }
-          setTabState('overview');
-          await loadAgents('').catch(() => undefined);
-        }}
-        onBackToLogin={() => {
-          setInviteToken(null);
-          if (typeof window !== 'undefined') {
-            window.history.replaceState({}, '', '/login');
-          }
-        }}
-      />
+      <Suspense fallback={<FullScreenLoadingFallback label={t.loadingApp} />}>
+        <InviteAcceptScreen
+          token={inviteToken}
+          appMode={appMode}
+          lang={lang}
+          onChangeLang={setLang}
+          t={t}
+          onAccepted={async (u, wsList) => {
+            setInviteToken(null);
+            setWorkspaces(wsList);
+            setAgentsLoaded(false);
+            setUser(u);
+            if (typeof window !== 'undefined') {
+              window.history.replaceState({}, '', '/overview');
+            }
+            setTabState('overview');
+            await loadAgents('').catch(() => undefined);
+          }}
+          onBackToLogin={() => {
+            setInviteToken(null);
+            if (typeof window !== 'undefined') {
+              window.history.replaceState({}, '', '/login');
+            }
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (checking) {
-    return (
-      <div className="min-h-screen flex items-center justify-center text-xs text-muted-foreground">
-        {t.loadingApp || 'Loading Askmink...'}
-      </div>
-    );
+    return <FullScreenLoadingFallback label={t.loadingApp} />;
   }
 
   if (!user) {
     return (
-      <AuthScreen
-        appMode={appMode}
-        registrationOpen={registrationOpen}
-        clerkConfigured={clerkConfigured}
-        lang={lang}
-        onChangeLang={setLang}
-        t={t}
-        onAuthenticated={async (u) => {
-          setAgentsLoaded(false);
-          setUser(u);
-          if (u?.workspaceId) setActiveWorkspaceId(u.workspaceId);
-          const session = await fetchAuthSession(true).catch(() => null);
-          if (session) {
-            setRegistrationOpen(session.registrationOpen);
-            setWorkspaces(session.workspaces || []);
-          }
-          await loadAgents().catch(() => undefined);
-        }}
-      />
+      <Suspense fallback={<FullScreenLoadingFallback label={t.loadingApp} />}>
+        <AuthScreen
+          appMode={appMode}
+          registrationOpen={registrationOpen}
+          clerkConfigured={clerkConfigured}
+          lang={lang}
+          onChangeLang={setLang}
+          t={t}
+          onAuthenticated={async (u) => {
+            setAgentsLoaded(false);
+            setUser(u);
+            if (u?.workspaceId) setActiveWorkspaceId(u.workspaceId);
+            const session = await fetchAuthSession(true).catch(() => null);
+            if (session) {
+              setRegistrationOpen(session.registrationOpen);
+              setWorkspaces(session.workspaces || []);
+            }
+            await loadAgents().catch(() => undefined);
+          }}
+        />
+      </Suspense>
     );
   }
 
-  if (!agentsLoaded) {
-    return (
-      <div className="min-h-screen flex items-center justify-center text-xs text-muted-foreground">
-        {t.loadingApp || 'Loading Askmink...'}
-      </div>
-    );
+  if (!agentsLoaded && !switchingWorkspace) {
+    return <FullScreenLoadingFallback label={t.loadingApp} />;
   }
 
   // Mandatory Full-Screen Onboarding when user has 0 agents
   if (agentsLoaded && agents.length === 0) {
     return (
-      <AgentOnboardingFlow
-        mode="first-agent"
-        user={user}
-        lang={lang}
-        onChangeLang={setLang}
-        onLogout={handleLogout}
-        t={t}
-        onCreated={async (created) => {
-          await loadAgents(created.id);
-          handleSelectTab('overview');
-        }}
-      />
+      <Suspense fallback={<FullScreenLoadingFallback label={t.loadingApp} />}>
+        <AgentOnboardingFlow
+          mode="first-agent"
+          user={user}
+          lang={lang}
+          onChangeLang={setLang}
+          onLogout={handleLogout}
+          t={t}
+          onCreated={async (created) => {
+            await loadAgents(created.id);
+            handleSelectTab('overview');
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -885,9 +1048,17 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
     ? `<script src="${window.location.origin}/widget.js" data-agent="${activeAgent.id}"></script>`
     : '';
 
-  const renderNavItem = (item: { id: string; label?: string; icon: any }) => {
+  const renderNavItem = (item: {
+    id: string;
+    label?: string;
+    icon: any;
+    children?: Array<{ id: string; label: string }>;
+  }) => {
     const Icon = item.icon;
-    const isActive = tab === item.id;
+    const hasChildren = Array.isArray(item.children) && item.children.length > 0;
+    const isActive = hasChildren
+      ? item.children!.some((c) => c.id === tab) || tab === 'account/byok'
+      : tab === item.id;
     const isAccountItem = ACCOUNT_TABS.has(item.id);
     const href =
       !isAccountItem && activeAgentId
@@ -897,6 +1068,8 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
       <li key={item.id}>
         <a
           href={href}
+          onMouseEnter={() => prefetchTabChunk(item.id)}
+          onFocus={() => prefetchTabChunk(item.id)}
           onClick={(e) => {
             if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
               return;
@@ -904,12 +1077,14 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
             e.preventDefault();
             handleSelectTab(item.id);
           }}
-          aria-current={isActive ? 'page' : undefined}
+          aria-current={!hasChildren && isActive ? 'page' : undefined}
           className={cn(
             'nav-item w-full px-2.5 py-2 rounded-lg text-[13px] flex items-center gap-2.5 transition text-left',
-            isActive
+            isActive && !hasChildren
               ? 'bg-accent text-accent-foreground font-semibold ring-1 ring-inset ring-border'
-              : 'text-muted-foreground font-medium hover:bg-accent/60 hover:text-foreground'
+              : isActive && hasChildren
+                ? 'text-foreground font-semibold'
+                : 'text-muted-foreground font-medium hover:bg-accent/60 hover:text-foreground'
           )}
         >
           <Icon
@@ -921,6 +1096,40 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
           />
           <span className="truncate">{item.label}</span>
         </a>
+        {hasChildren && (
+          <ul className="mt-0.5 ml-4 pl-2.5 border-l border-sidebar-border/80 space-y-0.5">
+            {item.children!.map((child) => {
+              const childActive =
+                tab === child.id || (tab === 'account/byok' && child.id === 'account/byok/chat');
+              const childHref = `/${child.id}`;
+              return (
+                <li key={child.id}>
+                  <a
+                    href={childHref}
+                    onMouseEnter={() => prefetchTabChunk(child.id)}
+                    onFocus={() => prefetchTabChunk(child.id)}
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                        return;
+                      }
+                      e.preventDefault();
+                      handleSelectTab(child.id);
+                    }}
+                    aria-current={childActive ? 'page' : undefined}
+                    className={cn(
+                      'nav-item w-full px-2.5 py-1.5 rounded-md text-xs flex items-center gap-2 transition text-left',
+                      childActive
+                        ? 'bg-accent text-accent-foreground font-semibold ring-1 ring-inset ring-border'
+                        : 'text-muted-foreground font-medium hover:bg-accent/60 hover:text-foreground'
+                    )}
+                  >
+                    <span className="truncate">{child.label}</span>
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </li>
     );
   };
@@ -1382,10 +1591,22 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
             </aside>
           )}
 
-          <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-          {tab === 'account/byok' ? (
+          <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden relative">
+          {(switchingWorkspace || isTabPending) && (
+            <div className="absolute top-0 inset-x-0 h-0.5 bg-muted overflow-hidden z-20" aria-hidden="true">
+              <div className="bg-sync-bar h-full w-1/3 bg-primary" />
+            </div>
+          )}
+          <Suspense fallback={<ViewLoadingFallback label={t.loadingSection} />}>
+          {tab === 'account/byok' || tab === 'account/byok/chat' || tab === 'account/byok/embedding' ? (
             <SettingsByokView
               t={t}
+              activeTab={tab === 'account/byok/embedding' ? 'embedding' : 'chat'}
+              onTabChange={(next) =>
+                handleSelectTab(
+                  next === 'embedding' ? 'account/byok/embedding' : 'account/byok/chat'
+                )
+              }
               onAccountUpdated={() => loadAgents(activeAgent?.id)}
             />
           ) : tab === 'account/settings' ? (
@@ -1394,7 +1615,7 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
               onAccountUpdated={() => loadAgents(activeAgent?.id)}
             />
           ) : tab === 'account/team' ? (
-            <TeamView currentUser={user} t={t} />
+            <TeamView currentUser={user} lang={lang} t={t} />
           ) : tab === 'account/profile' ? (
             <AccountProfileView
               t={t}
@@ -1425,6 +1646,8 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
                 <OverviewView
                   agent={activeAgent}
                   overview={overview}
+                  overviewLoading={overviewLoading}
+                  overviewValidating={overviewValidating}
                   lang={lang}
                   t={t}
                   onNavigate={handleSelectTab}
@@ -1457,16 +1680,73 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
                 />
               )}
               {tab === 'playground' && <PlaygroundView agent={activeAgent} lang={lang} t={t} />}
-              {tab === 'inbox' && <InboxView agent={activeAgent} lang={lang} t={t} />}
+              {tab === 'inbox' && (
+                <InboxView
+                  agent={activeAgent}
+                  lang={lang}
+                  t={t}
+                  initialConversationId={pendingConversationId}
+                  onConsumeInitialConversation={() => setPendingConversationId(null)}
+                  onOpenTicket={(ticketId) => {
+                    setPendingTicketId(ticketId);
+                    handleSelectTab('tickets');
+                  }}
+                  onOpenLead={(leadId) => {
+                    setPendingLeadId(leadId);
+                    handleSelectTab('leads');
+                  }}
+                  onOpenBooking={(bookingId) => {
+                    setPendingBookingId(bookingId);
+                    handleSelectTab('schedule');
+                  }}
+                />
+              )}
               {tab === 'knowledge' && <KnowledgeView agent={activeAgent} lang={lang} t={t} />}
               {tab === 'tools' && <ToolsMcpView agent={activeAgent} lang={lang} t={t} />}
-              {tab === 'schedule' && <ScheduleView agent={activeAgent} lang={lang} t={t} />}
+              {tab === 'schedule' && (
+                <ScheduleView
+                  agent={activeAgent}
+                  lang={lang}
+                  t={t}
+                  initialBookingId={pendingBookingId}
+                  onConsumeInitialBooking={() => setPendingBookingId(null)}
+                  onNavigate={handleSelectTab}
+                />
+              )}
+              {tab === 'schedule-rules' && (
+                <ScheduleRulesView agent={activeAgent} lang={lang} t={t} />
+              )}
               {tab === 'products' && <ProductsView agent={activeAgent} lang={lang} t={t} />}
-              {tab === 'tickets' && <TicketsView agent={activeAgent} lang={lang} t={t} />}
-              {tab === 'leads' && <LeadsView agent={activeAgent} lang={lang} t={t} />}
+              {tab === 'tickets' && (
+                <TicketsView
+                  agent={activeAgent}
+                  lang={lang}
+                  t={t}
+                  initialTicketId={pendingTicketId}
+                  onConsumeInitialTicket={() => setPendingTicketId(null)}
+                  onOpenConversation={(conversationId) => {
+                    setPendingConversationId(conversationId);
+                    handleSelectTab('inbox');
+                  }}
+                />
+              )}
+              {tab === 'leads' && (
+                <LeadsView
+                  agent={activeAgent}
+                  lang={lang}
+                  t={t}
+                  initialLeadId={pendingLeadId}
+                  onConsumeInitialLead={() => setPendingLeadId(null)}
+                  onOpenConversation={(conversationId) => {
+                    setPendingConversationId(conversationId);
+                    handleSelectTab('inbox');
+                  }}
+                />
+              )}
               {tab === 'webhooks' && <WebhooksView agent={activeAgent} lang={lang} t={t} />}
             </>
           )}
+          </Suspense>
           </main>
         </div>
       </div>
@@ -1496,7 +1776,8 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
               {t.discardChanges || 'Descartar'}
             </Button>
             <Button type="button" onClick={saveAndLeaveTab} disabled={savingPendingTab}>
-              {savingPendingTab ? t.saving || 'Salvando...' : t.save || 'Salvar'}
+              {savingPendingTab && <Spinner size="xs" decorative />}
+              <span>{savingPendingTab ? t.saving || 'Saving...' : t.save || 'Save'}</span>
             </Button>
           </div>
         </DialogContent>
@@ -1541,7 +1822,8 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
                 {t.cancel || 'Cancel'}
               </Button>
               <Button type="submit" disabled={creatingWorkspace}>
-                {creatingWorkspace ? '...' : t.create || 'Create'}
+                {creatingWorkspace && <Spinner size="xs" decorative />}
+                <span>{creatingWorkspace ? t.saving || 'Creating...' : t.create || 'Create'}</span>
               </Button>
             </div>
           </form>
@@ -1549,18 +1831,22 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
       </Dialog>
 
       {/* New Agent Essential Onboarding Modal */}
-      <AgentOnboardingFlow
-        mode="new-agent"
-        open={showNewAgentWizard}
-        user={user}
-        lang={lang}
-        t={t}
-        onClose={() => setShowNewAgentWizard(false)}
-        onCreated={async (created) => {
-          await loadAgents(created.id);
-          handleSelectTab('overview');
-        }}
-      />
+      {showNewAgentWizard && (
+        <Suspense fallback={null}>
+          <AgentOnboardingFlow
+            mode="new-agent"
+            open={showNewAgentWizard}
+            user={user}
+            lang={lang}
+            t={t}
+            onClose={() => setShowNewAgentWizard(false)}
+            onCreated={async (created) => {
+              await loadAgents(created.id);
+              handleSelectTab('overview');
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Delete Agent Confirmation (shadcn AlertDialog) */}
       <AlertDialog
@@ -1598,7 +1884,8 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
                   }}
                   className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                 >
-                  {deletingAgent ? t.deleting : t.confirmDelete}
+                  {deletingAgent && <Spinner size="xs" decorative />}
+                  <span>{deletingAgent ? t.deleting : t.confirmDelete}</span>
                 </AlertDialogAction>
               </AlertDialogFooter>
             </>

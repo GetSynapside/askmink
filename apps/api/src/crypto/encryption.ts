@@ -34,7 +34,14 @@ export class CryptoService {
     const authTag = Buffer.from(tagB64, 'base64');
     const encrypted = Buffer.from(dataB64, 'base64');
 
-    const decipher = crypto.createDecipheriv(AES_ALGO, this.key, iv);
+    if (iv.length !== IV_LENGTH) {
+      throw new Error('Invalid IV length');
+    }
+    if (authTag.length !== 16) {
+      throw new Error('Invalid GCM authentication tag length');
+    }
+
+    const decipher = crypto.createDecipheriv(AES_ALGO, this.key, iv, { authTagLength: 16 });
     decipher.setAuthTag(authTag);
     const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
     return decrypted.toString('utf8');
@@ -77,4 +84,14 @@ export function generateRandomToken(bytes = 32): string {
 
 export function signHmacSha256(secret: string, payload: string): string {
   return crypto.createHmac('sha256', secret).update(payload).digest('hex');
+}
+
+export function verifyHmacSha256(secret: string, payload: string, signatureHex: string): boolean {
+  if (!/^[0-9a-f]{64}$/i.test(signatureHex)) {
+    return false;
+  }
+  const expected = crypto.createHmac('sha256', secret).update(payload).digest();
+  const actual = Buffer.from(signatureHex, 'hex');
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
 }

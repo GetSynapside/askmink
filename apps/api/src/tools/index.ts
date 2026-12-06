@@ -7,13 +7,20 @@ export type VerifiedSessionClaims = Record<string, unknown>;
 // Strictly verify widget visitor JWT with hardcoded HS256 (rejects alg:none and requires exp)
 export async function verifyWidgetSessionJwt(
   token: string,
-  secret: string
+  secret: string,
+  expectedAgentId?: string
 ): Promise<VerifiedSessionClaims> {
   const secretBytes = new TextEncoder().encode(secret);
   const { payload } = await jwtVerify(token, secretBytes, {
     algorithms: ['HS256'],
     requiredClaims: ['exp'],
   });
+  if (payload.aud !== undefined && expectedAgentId) {
+    const audList = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+    if (!audList.includes(expectedAgentId)) {
+      throw new Error('Session JWT audience does not match this agent');
+    }
+  }
   return payload as VerifiedSessionClaims;
 }
 
@@ -78,6 +85,22 @@ export interface HttpToolExecutionResult {
   durationMs: number;
 }
 
+const RESERVED_HEADER_NAMES = new Set([
+  'authorization',
+  'host',
+  'cookie',
+  'set-cookie',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'x-forwarded-for',
+  'x-real-ip',
+]);
+
+function sanitizeHeaderValue(value: unknown): string {
+  return String(value).replace(/[\r\n\u0000]/g, '');
+}
+
 export async function executeHttpTool(
   input: HttpToolExecutionInput
 ): Promise<HttpToolExecutionResult> {
@@ -86,8 +109,14 @@ export async function executeHttpTool(
   // 1. Interpolate {{session.*}} in URL and headers strictly from verified JWT
   let resolvedUrl = interpolateSessionTemplates(input.url, input.sessionClaims);
   const resolvedHeaders: Record<string, string> = {};
+  const configuredHeaderKeysLower = new Set<string>();
   for (const [k, v] of Object.entries(input.headers)) {
-    resolvedHeaders[k] = interpolateSessionTemplates(v, input.sessionClaims);
+    const cleanKey = sanitizeHeaderValue(k).trim();
+    if (!cleanKey) continue;
+    configuredHeaderKeysLower.add(cleanKey.toLowerCase());
+    resolvedHeaders[cleanKey] = sanitizeHeaderValue(
+      interpolateSessionTemplates(v, input.sessionClaims)
+    );
   }
 
   const queryParams = new URLSearchParams();
@@ -123,7 +152,11 @@ export async function executeHttpTool(
     } else if (param.location === 'query') {
       queryParams.set(param.name, String(value));
     } else if (param.location === 'header') {
-      resolvedHeaders[param.name] = String(value);
+      const lower = param.name.toLowerCase();
+      if (!param.sessionClaim && (RESERVED_HEADER_NAMES.has(lower) || configuredHeaderKeysLower.has(lower))) {
+        throw new Error(`LLM parameter cannot override protected header: ${param.name}`);
+      }
+      resolvedHeaders[param.name] = sanitizeHeaderValue(value);
     } else {
       bodyPayload[param.name] = value;
     }

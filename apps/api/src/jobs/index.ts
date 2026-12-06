@@ -1,8 +1,16 @@
 import PgBoss from 'pg-boss';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, lt } from 'drizzle-orm';
 import type { Pool } from 'pg';
 import type { AskminkDb } from '@askmink/db';
-import { agents, knowledgeSources, outboundWebhooks, providerKeys, workspaces } from '@askmink/db';
+import {
+  agents,
+  knowledgeSources,
+  outboundWebhooks,
+  providerKeys,
+  sessions,
+  toolConfirmations,
+  workspaces,
+} from '@askmink/db';
 import type { AIProvider, WebhookEvent } from '@askmink/shared';
 import type { AppConfig } from '../config.js';
 import { CryptoService, signHmacSha256 } from '../crypto/encryption.js';
@@ -13,6 +21,7 @@ import { sendBookingEmailIfConfigured } from '../schedule/index.js';
 import type { ResolvedProviderCredentials } from '../ai/providers.js';
 
 export const QUEUE_KNOWLEDGE_INGEST = 'knowledge.ingest';
+export const QUEUE_KNOWLEDGE_RESYNC_TICK = 'knowledge.resync.tick';
 export const QUEUE_WEBHOOK_DELIVER = 'webhook.deliver';
 export const QUEUE_BOOKING_EMAIL = 'email.booking';
 
@@ -42,6 +51,7 @@ export interface BookingEmailJob {
 export class JobRunner {
   private boss: PgBoss;
   private started = false;
+  private cleanupTimer?: ReturnType<typeof setInterval>;
 
   constructor(
     private readonly db: AskminkDb,
@@ -60,6 +70,7 @@ export class JobRunner {
     if (this.started) return;
     await this.boss.start();
     await this.boss.createQueue(QUEUE_KNOWLEDGE_INGEST);
+    await this.boss.createQueue(QUEUE_KNOWLEDGE_RESYNC_TICK);
     await this.boss.createQueue(QUEUE_WEBHOOK_DELIVER);
     await this.boss.createQueue(QUEUE_BOOKING_EMAIL);
 
@@ -68,6 +79,14 @@ export class JobRunner {
         await this.handleKnowledgeIngest(job.data);
       }
     });
+
+    await this.boss.work(QUEUE_KNOWLEDGE_RESYNC_TICK, async () => {
+      await this.enqueueDueKnowledgeResyncs();
+    });
+
+    if (this.config.nodeEnv !== 'test') {
+      await this.boss.schedule(QUEUE_KNOWLEDGE_RESYNC_TICK, '0 * * * *').catch(() => undefined);
+    }
 
     await this.boss.work<WebhookDeliverJob>(QUEUE_WEBHOOK_DELIVER, async (jobs) => {
       for (const job of jobs) {
@@ -82,12 +101,56 @@ export class JobRunner {
     });
 
     this.started = true;
+    await this.cleanupExpiredAuthRecords().catch(() => undefined);
+    this.cleanupTimer = setInterval(() => {
+      void this.cleanupExpiredAuthRecords().catch(() => undefined);
+    }, 60 * 60 * 1000);
+    this.cleanupTimer.unref();
+  }
+
+  private async cleanupExpiredAuthRecords(): Promise<void> {
+    const now = new Date();
+    await Promise.all([
+      this.db.delete(sessions).where(lt(sessions.expiresAt, now)),
+      this.db.delete(toolConfirmations).where(lt(toolConfirmations.expiresAt, now)),
+    ]);
   }
 
   async stop(): Promise<void> {
     if (!this.started) return;
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = undefined;
+    }
     await this.boss.stop({ graceful: true, timeout: 5000 });
     this.started = false;
+  }
+
+  async enqueueDueKnowledgeResyncs(): Promise<number> {
+    const dueSources = await this.db.query.knowledgeSources.findMany({
+      where: and(
+        inArray(knowledgeSources.syncInterval, ['daily', 'weekly']),
+        inArray(knowledgeSources.type, ['url', 'sitemap', 'llms_txt']),
+        eq(knowledgeSources.status, 'ready')
+      ),
+    });
+    const nowMs = Date.now();
+    let enqueued = 0;
+    for (const src of dueSources) {
+      const intervalMs = src.syncInterval === 'weekly' ? 7 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+      const lastMs = src.lastSyncedAt ? src.lastSyncedAt.getTime() : src.updatedAt.getTime();
+      if (nowMs - lastMs >= intervalMs) {
+        await this.enqueueKnowledgeIngest({
+          sourceId: src.id,
+          workspaceId: src.workspaceId,
+          agentId: src.agentId,
+          crawlType: src.type as 'url' | 'sitemap' | 'llms_txt',
+          maxPages: src.maxPages ?? 10,
+        });
+        enqueued += 1;
+      }
+    }
+    return enqueued;
   }
 
   async enqueueKnowledgeIngest(data: KnowledgeIngestJob): Promise<string | null> {
@@ -130,18 +193,30 @@ export class JobRunner {
     await this.boss.send(QUEUE_BOOKING_EMAIL, data, { retryLimit: 2, retryDelay: 10 });
   }
 
-  async resolveEmbeddingCredentials(agentId: string): Promise<ResolvedProviderCredentials> {
-    const agent = await this.db.query.agents.findFirst({ where: eq(agents.id, agentId) });
+  async resolveEmbeddingCredentials(
+    agentId: string,
+    prefetched?: {
+      agent?: typeof agents.$inferSelect;
+      workspace?: typeof workspaces.$inferSelect | null;
+    }
+  ): Promise<ResolvedProviderCredentials> {
+    const agent =
+      prefetched?.agent ??
+      (await this.db.query.agents.findFirst({ where: eq(agents.id, agentId) }));
     if (!agent) throw new Error('Agent not found');
 
-    const workspace = await this.db.query.workspaces.findFirst({
-      where: eq(workspaces.id, agent.workspaceId),
-    });
+    const workspace =
+      prefetched && 'workspace' in prefetched
+        ? prefetched.workspace
+        : await this.db.query.workspaces.findFirst({
+            where: eq(workspaces.id, agent.workspaceId),
+          });
 
-    if (workspace?.embeddingProviderKeyId) {
+    const preferredKeyId = agent.embeddingProviderKeyId || workspace?.embeddingProviderKeyId;
+    if (preferredKeyId) {
       const keyRow = await this.db.query.providerKeys.findFirst({
         where: and(
-          eq(providerKeys.id, workspace.embeddingProviderKeyId),
+          eq(providerKeys.id, preferredKeyId),
           eq(providerKeys.workspaceId, agent.workspaceId),
           eq(providerKeys.purpose, 'embedding')
         ),
@@ -152,24 +227,19 @@ export class JobRunner {
           apiKey: this.crypto.decrypt(keyRow.encryptedApiKey),
           baseUrl: keyRow.baseUrl,
           model:
-            workspace.embeddingModel ||
+            (agent.embeddingProviderKeyId
+              ? agent.embeddingModel
+              : workspace?.embeddingModel || agent.embeddingModel) ||
             keyRow.defaultModel ||
-            agent.embeddingModel ||
             this.config.defaultEmbeddingModel,
         };
       }
     }
 
-    const activeModel = workspace?.embeddingModel || agent.embeddingModel || this.config.defaultEmbeddingModel;
-
-    if (this.config.aiGatewayApiKey) {
-      return {
-        provider: 'vercel-ai-gateway',
-        apiKey: this.config.aiGatewayApiKey,
-        baseUrl: this.config.aiGatewayBaseUrl,
-        model: activeModel,
-      };
-    }
+    const activeModel =
+      (agent.embeddingProviderKeyId
+        ? agent.embeddingModel
+        : workspace?.embeddingModel || agent.embeddingModel) || this.config.defaultEmbeddingModel;
 
     if (this.config.allowMockProvider) {
       return {
@@ -179,12 +249,16 @@ export class JobRunner {
       };
     }
 
-    throw new Error('No global embedding provider key configured for this account');
+    throw new Error('No embedding provider key configured for this account');
   }
 
   async handleKnowledgeIngest(job: KnowledgeIngestJob): Promise<void> {
     const source = await this.db.query.knowledgeSources.findFirst({
-      where: eq(knowledgeSources.id, job.sourceId),
+      where: and(
+        eq(knowledgeSources.id, job.sourceId),
+        eq(knowledgeSources.workspaceId, job.workspaceId),
+        eq(knowledgeSources.agentId, job.agentId)
+      ),
     });
     if (!source) return;
 
@@ -232,6 +306,11 @@ export class JobRunner {
         embeddingCreds,
         config: this.config,
       });
+
+      await this.db
+        .update(knowledgeSources)
+        .set({ lastSyncedAt: new Date(), updatedAt: new Date() })
+        .where(eq(knowledgeSources.id, source.id));
     } catch (err) {
       await this.db
         .update(knowledgeSources)

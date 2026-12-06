@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Eye, EyeOff, Globe, ShieldCheck } from 'lucide-react';
-import { SignIn, SignUp } from '@clerk/clerk-react';
 import type { SupportedLanguage } from '@askmink/shared';
 import { apiRequest } from '@/lib/api';
 import { AskminkLogo } from '@/components/AskminkLogo';
@@ -9,7 +8,13 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+
+const ClerkAuthCard = lazy(() =>
+  import('@/components/ClerkAuthCard').then((m) => ({ default: m.ClerkAuthCard }))
+);
 
 interface AuthScreenProps {
   appMode: 'self-hosted' | 'cloud';
@@ -181,33 +186,9 @@ export function AuthScreen({
               </div>
 
               <div className="w-full flex justify-center">
-                {mode === 'signup' ? (
-                  <SignUp
-                    routing="virtual"
-                    appearance={{
-                      variables: {
-                        borderRadius: '0.875rem',
-                      },
-                      elements: {
-                        rootBox: 'w-full',
-                        cardBox: 'w-full shadow-md border border-border/70 rounded-2xl',
-                      },
-                    }}
-                  />
-                ) : (
-                  <SignIn
-                    routing="virtual"
-                    appearance={{
-                      variables: {
-                        borderRadius: '0.875rem',
-                      },
-                      elements: {
-                        rootBox: 'w-full',
-                        cardBox: 'w-full shadow-md border border-border/70 rounded-2xl',
-                      },
-                    }}
-                  />
-                )}
+                <Suspense fallback={<Skeleton className="h-[380px] w-full rounded-2xl" />}>
+                  <ClerkAuthCard mode={mode} />
+                </Suspense>
               </div>
             </>
           )}
@@ -383,11 +364,14 @@ export function AuthScreen({
               )}
 
               <Button type="submit" size="lg" disabled={busy} className="w-full">
-                {busy
-                  ? t.authPleaseWait
-                  : mode === 'signup' && registrationOpen
-                    ? t.authCreateWorkspace
-                    : t.signIn}
+                {busy && <Spinner size="xs" decorative />}
+                <span>
+                  {busy
+                    ? t.authPleaseWait
+                    : mode === 'signup' && registrationOpen
+                      ? t.authCreateWorkspace
+                      : t.signIn}
+                </span>
               </Button>
             </form>
         </CardContent>

@@ -5,6 +5,7 @@ import type { Pool } from 'pg';
 import type { AskminkDb } from '@askmink/db';
 import {
   agents,
+  apiKeys,
   availabilityBlocks,
   availabilityRules,
   bookings,
@@ -33,6 +34,7 @@ import {
   AvailabilityRuleSchema,
   ChangePasswordSchema,
   CreateAgentSchema,
+  CreateApiKeySchema,
   CreateBookingSchema,
   CreateInvitationSchema,
   CreateKnowledgeTextSchema,
@@ -45,8 +47,12 @@ import {
   CreateToolSchema,
   CreateWebhookSchema,
   CreateWorkspaceSchema,
+  DebugKnowledgeSchema,
   DEFAULT_SYSTEM_PROMPTS_BY_LANG,
   DEFAULT_WELCOME_BY_LANG,
+  DiscoverProviderModelsSchema,
+  FREE_PLAN_LIMITS,
+  HumanReplySchema,
   LoginSchema,
   PreviewInvitationSchema,
   SignupSchema,
@@ -58,9 +64,12 @@ import {
   UpdateKnowledgeSourceSchema,
   UpdateMemberRoleSchema,
   UpdateProductSchema,
+  UpdateProviderKeySchema,
   UpdateTicketSchema,
   UpdateToolSchema,
   WidgetChatRequestSchema,
+  WidgetFeedbackSchema,
+  WidgetHandoffSchema,
 } from '@askmink/shared';
 import type { AppConfig } from '../config.js';
 import {
@@ -74,13 +83,26 @@ import {
   generateRandomToken,
   hashPassword,
   sha256Hex,
+  signHmacSha256,
+  verifyHmacSha256,
   verifyPassword,
 } from '../crypto/encryption.js';
 import type { StorageAdapter } from '../storage/index.js';
 import { validateKnowledgeUpload } from '../storage/index.js';
 import type { JobRunner } from '../jobs/index.js';
 import type { AgentOrchestrator } from '../ai/orchestrator.js';
-import { checkWorkspaceEmbeddingModelMismatch } from '../rag/index.js';
+import {
+  SessionAuthRequiredError,
+  ToolConfirmationError,
+  invalidateMcpToolsCache,
+} from '../ai/orchestrator.js';
+import {
+  checkEmbeddingModelMismatch,
+  checkWorkspaceEmbeddingModelMismatch,
+  hybridSearchKnowledge,
+} from '../rag/index.js';
+import { handleMcpJsonRpc } from '../mcp/server.js';
+import { discoverProviderModels, getCatalogDetailsForModels } from '../ai/models.js';
 import { executeHttpTool, listRemoteMcpTools } from '../tools/index.js';
 import {
   BookingConflictError,
@@ -135,8 +157,8 @@ function isOriginAllowed(origin: string | undefined, allowedDomains: string[]): 
 
 function isSameAppOrDevOrigin(
   origin: string | undefined,
-  reqHost: string | undefined,
-  config: AppConfig
+  config: AppConfig,
+  reqHost?: string | undefined
 ): boolean {
   const parsedOrigin = parseHttpOrigin(origin);
   if (!parsedOrigin) return false;
@@ -145,8 +167,7 @@ function isSameAppOrDevOrigin(
   const appCandidates = [
     config.appUrl,
     ...(config.corsOrigin ? config.corsOrigin.split(',').map((s) => s.trim()) : []),
-    'http://127.0.0.1:5173',
-    'http://localhost:5173',
+    ...(config.nodeEnv !== 'production' ? ['http://127.0.0.1:5173', 'http://localhost:5173'] : []),
   ].filter(Boolean);
 
   for (const candidate of appCandidates) {
@@ -156,13 +177,11 @@ function isSameAppOrDevOrigin(
     }
   }
 
-  if (reqHost) {
-    const normalizedReqHost = reqHost.trim().toLowerCase();
-    if (
-      normalizedReqHost &&
-      !/[\s/@\\]/.test(normalizedReqHost) &&
-      parsedOrigin.host.toLowerCase() === normalizedReqHost
-    ) {
+  // Only allow ephemeral loopback self-origin matching Host outside production (e.g. random-port E2E tests)
+  if (config.nodeEnv !== 'production' && reqHost) {
+    const hostLower = parsedOrigin.hostname.toLowerCase();
+    const isLoopback = hostLower === '127.0.0.1' || hostLower === 'localhost';
+    if (isLoopback && parsedOrigin.host.toLowerCase() === reqHost.trim().toLowerCase()) {
       return true;
     }
   }
@@ -173,6 +192,83 @@ function isSameAppOrDevOrigin(
 export function registerRoutes(app: Hono, deps: RouteDeps): void {
   const { db, pool, config, auth, crypto, storage, jobs, orchestrator } = deps;
 
+  type WidgetResolvedEntry = {
+    agent: typeof agents.$inferSelect;
+    workspace: typeof workspaces.$inferSelect | null;
+    expiresAt: number;
+  };
+  const WIDGET_META_TTL_MS = 15_000;
+  const MAX_WIDGET_META_CACHE = 1_000;
+  const widgetMetaCache = new Map<string, WidgetResolvedEntry>();
+  const widgetReqContext = new WeakMap<object, WidgetResolvedEntry>();
+
+  function invalidateWidgetMetaCache(agentId?: string, workspaceId?: string): void {
+    if (!agentId && !workspaceId) {
+      widgetMetaCache.clear();
+      return;
+    }
+    if (agentId) widgetMetaCache.delete(agentId);
+    if (workspaceId) {
+      for (const [key, val] of widgetMetaCache.entries()) {
+        if (val.agent.workspaceId === workspaceId) {
+          widgetMetaCache.delete(key);
+        }
+      }
+    }
+  }
+
+  async function resolveWidgetAgentAndWorkspace(agentId: string): Promise<WidgetResolvedEntry | null> {
+    const now = Date.now();
+    const cached = widgetMetaCache.get(agentId);
+    if (cached && cached.expiresAt > now) {
+      return cached;
+    }
+    const agent = await db.query.agents.findFirst({ where: eq(agents.id, agentId) });
+    if (!agent) return null;
+    const workspace =
+      (await db.query.workspaces.findFirst({
+        where: eq(workspaces.id, agent.workspaceId),
+      })) ?? null;
+    if (widgetMetaCache.size >= MAX_WIDGET_META_CACHE) {
+      const oldest = widgetMetaCache.keys().next().value;
+      if (oldest) widgetMetaCache.delete(oldest);
+    }
+    const entry: WidgetResolvedEntry = {
+      agent,
+      workspace,
+      expiresAt: now + WIDGET_META_TTL_MS,
+    };
+    widgetMetaCache.set(agentId, entry);
+    return entry;
+  }
+
+  function signConversationToken(conversationId: string, agentId: string, workspaceId: string): string {
+    return signHmacSha256(config.sessionSecret, `conv:${conversationId}:${agentId}:${workspaceId}`);
+  }
+
+  function verifyConversationToken(
+    token: string | undefined,
+    conversationId: string,
+    agentId: string,
+    workspaceId: string
+  ): boolean {
+    if (!token) return false;
+    return verifyHmacSha256(
+      config.sessionSecret,
+      `conv:${conversationId}:${agentId}:${workspaceId}`,
+      token
+    );
+  }
+
+  function signIcsToken(bookingId: string, agentId: string): string {
+    return signHmacSha256(config.sessionSecret, `ics:${bookingId}:${agentId}`);
+  }
+
+  function verifyIcsToken(token: string | undefined, bookingId: string, agentId: string): boolean {
+    if (!token) return false;
+    return verifyHmacSha256(config.sessionSecret, `ics:${bookingId}:${agentId}`, token);
+  }
+
   // Healthcheck
   app.get('/health', async (c) => {
     await pool.query('SELECT 1');
@@ -182,7 +278,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       defaults: {
         chatModel: config.defaultChatModel,
         embeddingModel: config.defaultEmbeddingModel,
-        gatewayConfigured: Boolean(config.aiGatewayApiKey),
+        gatewayConfigured: false,
       },
     });
   });
@@ -190,7 +286,18 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
   // =========================================================================
   // Auth Routes
   // =========================================================================
-  const authRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 30 });
+  const authRateLimit = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 20,
+    trustProxy: config.trustProxy,
+    keyPrefix: 'auth',
+  });
+  const loginRateLimit = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 10,
+    trustProxy: config.trustProxy,
+    keyPrefix: 'auth_login',
+  });
 
   function maskEmailAddress(email: string): string {
     const atIndex = email.indexOf('@');
@@ -201,8 +308,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return `${visible}***@${domain}`;
   }
 
-  function resolveInviteBaseUrl(reqOrigin?: string, reqHost?: string): string {
-    if (reqOrigin && isSameAppOrDevOrigin(reqOrigin, reqHost, config)) {
+  function resolveInviteBaseUrl(reqOrigin?: string): string {
+    if (reqOrigin && isSameAppOrDevOrigin(reqOrigin, config)) {
       return reqOrigin.replace(/\/$/, '');
     }
     return config.appUrl.replace(/\/$/, '');
@@ -236,7 +343,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     }
   });
 
-  app.post('/api/auth/login', authRateLimit, async (c) => {
+  app.post('/api/auth/login', loginRateLimit, async (c) => {
     if (config.appMode === 'cloud') {
       return c.json({ error: 'Local password authentication is disabled in cloud mode' }, 403);
     }
@@ -265,8 +372,17 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
   app.get('/api/auth/me', async (c) => {
     const user = await auth.resolveRequestUser(c);
     if (!user) return c.json({ user: null }, 401);
-    const userWorkspaces = await auth.listUserWorkspaces(user.userId);
-    return c.json({ user, workspaces: userWorkspaces, mode: config.appMode });
+    const [userWorkspaces, workspacePlus] = await Promise.all([
+      auth.listUserWorkspaces(user.userId),
+      auth.isWorkspacePlus(user.workspaceId),
+    ]);
+    return c.json({
+      user,
+      workspaces: userWorkspaces,
+      mode: config.appMode,
+      isPlus: workspacePlus,
+      planLimits: config.appMode === 'cloud' && !workspacePlus ? FREE_PLAN_LIMITS : null,
+    });
   });
 
   app.get('/api/auth/session', async (c) => {
@@ -274,12 +390,19 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       auth.resolveRequestUser(c),
       auth.isRegistrationOpen(),
     ]);
-    const userWorkspaces = user ? await auth.listUserWorkspaces(user.userId) : [];
+    const [userWorkspaces, workspacePlus] = user
+      ? await Promise.all([
+          auth.listUserWorkspaces(user.userId),
+          auth.isWorkspacePlus(user.workspaceId),
+        ])
+      : [[], false];
     return c.json({
       authenticated: Boolean(user),
       user: user ?? null,
       workspaces: userWorkspaces,
       mode: config.appMode,
+      isPlus: user ? workspacePlus : false,
+      planLimits: user && config.appMode === 'cloud' && !workspacePlus ? FREE_PLAN_LIMITS : null,
       registrationOpen,
       clerkPublishableKey:
         config.appMode === 'cloud' ? config.clerk?.publishableKey || null : null,
@@ -325,7 +448,6 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       workspaceName: workspace.name,
       role: invite.role,
       emailRestricted: Boolean(invite.email),
-      email: invite.email ?? null,
       maskedEmail: invite.email ? maskEmailAddress(invite.email) : null,
       expiresAt: invite.expiresAt,
       mode: config.appMode,
@@ -546,7 +668,12 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
   // Authenticated Admin API (explicitly excludes /api/widget/* public routes)
   // =========================================================================
   const admin = new Hono<{ Variables: { authUser: AuthUser } }>();
-  const adminRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 240 });
+  const adminRateLimit = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 240,
+    trustProxy: config.trustProxy,
+    keyPrefix: 'admin',
+  });
   const requireAdminAuth = auth.requireAuth();
   const requireAdminOrOwner = auth.requireRole('owner', 'admin');
   const requireOwner = auth.requireRole('owner');
@@ -620,7 +747,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
   });
 
   admin.get('/team/members', async (c) => {
-    const { workspaceId } = c.get('authUser');
+    const { workspaceId, role: actorRole } = c.get('authUser');
     const rows = await db
       .select({
         membershipId: workspaceMembers.id,
@@ -638,8 +765,14 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
 
     return c.json({
       items: rows.map((r) => ({
-        ...r,
+        membershipId: r.membershipId,
+        userId: r.userId,
+        name: r.name,
+        ...(actorRole === 'owner' || actorRole === 'admin' ? { email: r.email } : {}),
         maskedEmail: maskEmailAddress(r.email),
+        role: r.role,
+        authProvider: r.authProvider,
+        joinedAt: r.joinedAt,
       })),
     });
   });
@@ -755,6 +888,35 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       return c.json({ error: 'Only the workspace owner can invite admins' }, 403);
     }
 
+    if (!(await auth.isWorkspacePlus(workspaceId))) {
+      const [memberCountRow, inviteCountRow] = await Promise.all([
+        db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(workspaceMembers)
+          .where(eq(workspaceMembers.workspaceId, workspaceId)),
+        db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(workspaceInvitations)
+          .where(
+            and(
+              eq(workspaceInvitations.workspaceId, workspaceId),
+              isNull(workspaceInvitations.usedAt),
+              isNull(workspaceInvitations.revokedAt),
+              gt(workspaceInvitations.expiresAt, new Date())
+            )
+          ),
+      ]);
+      const totalTeamSlots = (memberCountRow[0]?.count ?? 0) + (inviteCountRow[0]?.count ?? 0);
+      if (totalTeamSlots >= FREE_PLAN_LIMITS.maxTeamMembers) {
+        return c.json(
+          {
+            error: `Free plan allows up to ${FREE_PLAN_LIMITS.maxTeamMembers} team members. Upgrade to Plus for unlimited team members.`,
+          },
+          403
+        );
+      }
+    }
+
     const rawToken = generateRandomToken(32);
     const tokenHash = sha256Hex(rawToken);
     const expiresAt = new Date(Date.now() + parsed.data.expiresInDays * 24 * 60 * 60 * 1000);
@@ -771,7 +933,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       })
       .returning();
 
-    const baseUrl = resolveInviteBaseUrl(c.req.header('origin'), c.req.header('host'));
+    const baseUrl = resolveInviteBaseUrl(c.req.header('origin'));
     const inviteUrl = `${baseUrl}/invite/${rawToken}`;
 
     return c.json(
@@ -839,6 +1001,12 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
   }
 
   function sanitizeProviderKey(r: typeof providerKeys.$inferSelect) {
+    const enabledModels =
+      Array.isArray(r.enabledModels) && r.enabledModels.length > 0
+        ? r.enabledModels
+        : r.defaultModel
+          ? [r.defaultModel]
+          : [];
     return {
       id: r.id,
       provider: r.provider,
@@ -846,7 +1014,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       label: r.label,
       keyLast4: r.keyLast4,
       baseUrl: r.baseUrl,
-      defaultModel: r.defaultModel,
+      defaultModel: r.defaultModel || enabledModels[0] || null,
+      enabledModels,
       createdAt: r.createdAt,
     };
   }
@@ -925,7 +1094,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
   });
 
   admin.post('/account/change-password', async (c) => {
-    const { userId } = c.get('authUser');
+    const { userId, workspaceId } = c.get('authUser');
     const parsed = ChangePasswordSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
       return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
@@ -943,6 +1112,10 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
 
     const nextHash = await hashPassword(parsed.data.newPassword);
     await db.update(users).set({ passwordHash: nextHash }).where(eq(users.id, userId));
+    // Revoke all previous sessions on password change and issue a fresh session for the active client
+    await auth.logoutAllUserSessions(userId);
+    const freshToken = await auth.createSession(userId, workspaceId);
+    auth.setSessionCookie(c, freshToken);
     return c.json({ ok: true });
   });
 
@@ -958,18 +1131,30 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       }),
     ]);
 
+    const catalogEntries: Array<{ provider: any; modelId: string }> = [];
+    for (const r of rows) {
+      const models = new Set<string>(Array.isArray(r.enabledModels) ? r.enabledModels : []);
+      if (r.defaultModel) models.add(r.defaultModel);
+      for (const m of models) {
+        catalogEntries.push({ provider: r.provider, modelId: m });
+      }
+    }
+    const modelDetails = await getCatalogDetailsForModels(catalogEntries);
+
     return c.json({
       settings: {
         chatProviderKeyId: workspace?.chatProviderKeyId ?? null,
         chatModel: workspace?.chatModel ?? config.defaultChatModel,
+        chatReasoningEffort: workspace?.chatReasoningEffort ?? null,
         embeddingProviderKeyId: workspace?.embeddingProviderKeyId ?? null,
         embeddingModel: workspace?.embeddingModel ?? config.defaultEmbeddingModel,
-        gatewayConfigured: Boolean(config.aiGatewayApiKey),
+        gatewayConfigured: false,
         defaultChatModel: config.defaultChatModel,
         defaultEmbeddingModel: config.defaultEmbeddingModel,
       },
       // NEVER return encryptedApiKey or plaintext apiKey
       keys: rows.map(sanitizeProviderKey),
+      modelDetails,
     });
   });
 
@@ -1016,6 +1201,9 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     const workspacePatch: Partial<typeof workspaces.$inferInsert> = {};
     if (patch.chatProviderKeyId !== undefined) workspacePatch.chatProviderKeyId = patch.chatProviderKeyId;
     if (patch.chatModel !== undefined) workspacePatch.chatModel = patch.chatModel;
+    if (patch.chatReasoningEffort !== undefined) {
+      workspacePatch.chatReasoningEffort = patch.chatReasoningEffort;
+    }
     if (patch.embeddingProviderKeyId !== undefined) {
       workspacePatch.embeddingProviderKeyId = patch.embeddingProviderKeyId;
     }
@@ -1030,15 +1218,23 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
         .returning();
       if (row) updated = row;
 
-      // Sync global chat/embedding model labels onto workspace agents so agent metadata stays aligned
-      const agentSyncPatch: Record<string, unknown> = {};
-      if (patch.chatModel !== undefined) agentSyncPatch.chatModel = patch.chatModel;
-      if (patch.embeddingModel !== undefined) agentSyncPatch.embeddingModel = patch.embeddingModel;
-      if (Object.keys(agentSyncPatch).length > 0) {
+      // Sync global chat/embedding model labels onto workspace agents that inherit global settings
+      if (patch.chatModel !== undefined || patch.chatReasoningEffort !== undefined) {
+        const agentSyncPatch: Partial<typeof agents.$inferInsert> = { updatedAt: new Date() };
+        if (patch.chatModel !== undefined) agentSyncPatch.chatModel = patch.chatModel;
+        if (patch.chatReasoningEffort !== undefined) {
+          agentSyncPatch.chatReasoningEffort = patch.chatReasoningEffort;
+        }
         await db
           .update(agents)
-          .set({ ...agentSyncPatch, updatedAt: new Date() })
-          .where(eq(agents.workspaceId, workspaceId));
+          .set(agentSyncPatch)
+          .where(and(eq(agents.workspaceId, workspaceId), isNull(agents.chatProviderKeyId)));
+      }
+      if (patch.embeddingModel !== undefined) {
+        await db
+          .update(agents)
+          .set({ embeddingModel: patch.embeddingModel, updatedAt: new Date() })
+          .where(and(eq(agents.workspaceId, workspaceId), isNull(agents.embeddingProviderKeyId)));
       }
     }
 
@@ -1056,13 +1252,16 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       }
     }
 
+    invalidateWidgetMetaCache(undefined, workspaceId);
+
     return c.json({
       settings: {
         chatProviderKeyId: updated.chatProviderKeyId ?? null,
         chatModel: updated.chatModel,
+        chatReasoningEffort: updated.chatReasoningEffort ?? null,
         embeddingProviderKeyId: updated.embeddingProviderKeyId ?? null,
         embeddingModel: updated.embeddingModel,
-        gatewayConfigured: Boolean(config.aiGatewayApiKey),
+        gatewayConfigured: false,
         defaultChatModel: config.defaultChatModel,
         defaultEmbeddingModel: config.defaultEmbeddingModel,
       },
@@ -1127,6 +1326,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       .set({ allowedDomains: normalizedDomains, updatedAt: new Date() })
       .where(eq(agents.workspaceId, workspaceId));
 
+    invalidateWidgetMetaCache(undefined, workspaceId);
+
     return c.json({
       settings: {
         allowedDomains: updatedWorkspace.allowedDomains ?? [],
@@ -1146,6 +1347,57 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     });
   });
 
+  admin.post('/provider-keys/discover-models', requireAdminOrOwner, async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const parsed = DiscoverProviderModelsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+    }
+
+    let resolvedApiKey = parsed.data.apiKey?.trim() || '';
+    let resolvedBaseUrl = parsed.data.baseUrl?.trim() || null;
+    let resolvedProvider = parsed.data.provider;
+    let resolvedPurpose = parsed.data.purpose;
+
+    if (parsed.data.keyId) {
+      const existing = await db.query.providerKeys.findFirst({
+        where: and(
+          eq(providerKeys.id, parsed.data.keyId),
+          eq(providerKeys.workspaceId, workspaceId)
+        ),
+      });
+      if (!existing) {
+        return c.json({ error: 'Provider key not found in account' }, 404);
+      }
+      // Never allow overriding provider or baseUrl on a stored keyId (prevents decrypted key exfiltration)
+      resolvedApiKey = crypto.decrypt(existing.encryptedApiKey);
+      resolvedBaseUrl = existing.baseUrl;
+      resolvedProvider = existing.provider as typeof resolvedProvider;
+      resolvedPurpose = existing.purpose as typeof resolvedPurpose;
+    }
+
+    if (!resolvedApiKey) {
+      return c.json({ error: 'API key or keyId is required to list models' }, 400);
+    }
+
+    try {
+      const result = await discoverProviderModels({
+        provider: resolvedProvider,
+        purpose: resolvedPurpose,
+        apiKey: resolvedApiKey,
+        baseUrl: resolvedBaseUrl,
+        allowLoopbackForTest:
+          config.nodeEnv === 'test' && c.req.header('x-test-allow-loopback') === '1',
+      });
+      return c.json(result);
+    } catch (err) {
+      if (err instanceof SsrfBlockedError) {
+        return c.json({ error: err.message, code: 'SSRF_BLOCKED' }, 403);
+      }
+      return c.json({ error: (err as Error).message }, 400);
+    }
+  });
+
   admin.post('/provider-keys', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
     const parsed = CreateProviderKeySchema.safeParse(await c.req.json().catch(() => null));
@@ -1163,6 +1415,19 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     }
     const encryptedApiKey = crypto.encrypt(parsed.data.apiKey);
     const keyLast4 = parsed.data.apiKey.slice(-4);
+    const normalizedEnabled = Array.from(
+      new Set(
+        (parsed.data.enabledModels || [])
+          .map((m) => m.trim())
+          .filter(Boolean)
+      )
+    );
+    const resolvedDefaultModel =
+      parsed.data.defaultModel?.trim() || normalizedEnabled[0] || null;
+    if (resolvedDefaultModel && !normalizedEnabled.includes(resolvedDefaultModel)) {
+      normalizedEnabled.unshift(resolvedDefaultModel);
+    }
+
     const [created] = await db
       .insert(providerKeys)
       .values({
@@ -1173,7 +1438,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
         encryptedApiKey,
         keyLast4,
         baseUrl: parsed.data.baseUrl || null,
-        defaultModel: parsed.data.defaultModel || null,
+        defaultModel: resolvedDefaultModel,
+        enabledModels: normalizedEnabled,
       })
       .returning();
 
@@ -1182,32 +1448,107 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
         const patch: Partial<typeof workspaces.$inferInsert> = {
           chatProviderKeyId: created.id,
         };
-        if (parsed.data.defaultModel) {
-          patch.chatModel = parsed.data.defaultModel;
+        if (resolvedDefaultModel) {
+          patch.chatModel = resolvedDefaultModel;
         }
         await db.update(workspaces).set(patch).where(eq(workspaces.id, workspaceId));
-        if (parsed.data.defaultModel) {
+        if (resolvedDefaultModel) {
           await db
             .update(agents)
-            .set({ chatModel: parsed.data.defaultModel, updatedAt: new Date() })
-            .where(eq(agents.workspaceId, workspaceId));
+            .set({ chatModel: resolvedDefaultModel, updatedAt: new Date() })
+            .where(and(eq(agents.workspaceId, workspaceId), isNull(agents.chatProviderKeyId)));
         }
       } else {
-        await db
-          .update(workspaces)
-          .set({ embeddingProviderKeyId: created.id })
-          .where(eq(workspaces.id, workspaceId));
+        const patch: Partial<typeof workspaces.$inferInsert> = {
+          embeddingProviderKeyId: created.id,
+        };
+        if (resolvedDefaultModel) {
+          patch.embeddingModel = resolvedDefaultModel;
+        }
+        await db.update(workspaces).set(patch).where(eq(workspaces.id, workspaceId));
+        if (resolvedDefaultModel) {
+          await db
+            .update(agents)
+            .set({ embeddingModel: resolvedDefaultModel, updatedAt: new Date() })
+            .where(and(eq(agents.workspaceId, workspaceId), isNull(agents.embeddingProviderKeyId)));
+        }
       }
+      invalidateWidgetMetaCache(undefined, workspaceId);
     }
 
     return c.json({ item: sanitizeProviderKey(created!) }, 201);
   });
 
+  admin.patch('/provider-keys/:id', requireAdminOrOwner, async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const id = c.req.param('id');
+    if (!isUuid(id)) {
+      return c.json({ error: 'Invalid provider key ID' }, 400);
+    }
+    const parsed = UpdateProviderKeySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+    }
+
+    const existing = await db.query.providerKeys.findFirst({
+      where: and(eq(providerKeys.id, id), eq(providerKeys.workspaceId, workspaceId)),
+    });
+    if (!existing) {
+      return c.json({ error: 'Provider key not found in account' }, 404);
+    }
+
+    const normalizedNextBaseUrl =
+      parsed.data.baseUrl !== undefined ? (parsed.data.baseUrl ? parsed.data.baseUrl : null) : undefined;
+    if (
+      normalizedNextBaseUrl !== undefined &&
+      normalizedNextBaseUrl !== existing.baseUrl &&
+      parsed.data.apiKey === undefined
+    ) {
+      return c.json(
+        { error: 'Please re-enter apiKey when changing the provider baseUrl' },
+        400
+      );
+    }
+
+    const patch: Partial<typeof providerKeys.$inferInsert> = {};
+    if (parsed.data.label !== undefined) {
+      patch.label = parsed.data.label;
+    }
+    if (parsed.data.apiKey !== undefined) {
+      patch.encryptedApiKey = crypto.encrypt(parsed.data.apiKey);
+      patch.keyLast4 = parsed.data.apiKey.slice(-4);
+    }
+    if (normalizedNextBaseUrl !== undefined) {
+      patch.baseUrl = normalizedNextBaseUrl;
+    }
+    if (parsed.data.enabledModels !== undefined) {
+      const normalized = Array.from(
+        new Set(parsed.data.enabledModels.map((m) => m.trim()).filter(Boolean))
+      );
+      patch.enabledModels = normalized;
+      patch.defaultModel = parsed.data.defaultModel?.trim() || normalized[0] || null;
+    } else if (parsed.data.defaultModel !== undefined) {
+      patch.defaultModel = parsed.data.defaultModel.trim();
+    }
+
+    const [updated] = await db
+      .update(providerKeys)
+      .set(patch)
+      .where(and(eq(providerKeys.id, id), eq(providerKeys.workspaceId, workspaceId)))
+      .returning();
+
+    return c.json({ item: sanitizeProviderKey(updated!) });
+  });
+
   admin.delete('/provider-keys/:id', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
+    const id = c.req.param('id');
+    if (!isUuid(id)) {
+      return c.json({ error: 'Invalid provider key ID' }, 400);
+    }
     await db
       .delete(providerKeys)
-      .where(and(eq(providerKeys.id, c.req.param('id')), eq(providerKeys.workspaceId, workspaceId)));
+      .where(and(eq(providerKeys.id, id), eq(providerKeys.workspaceId, workspaceId)));
     return c.json({ ok: true });
   });
 
@@ -1225,14 +1566,21 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({
       items: rows.map(({ widgetJwtSecretEncrypted: _s, ...safe }) => ({
         ...safe,
-        chatModel: workspace?.chatModel ?? safe.chatModel,
-        embeddingModel: workspace?.embeddingModel ?? safe.embeddingModel,
+        chatProviderKeyId: safe.chatProviderKeyId ?? workspace?.chatProviderKeyId ?? null,
+        chatModel: safe.chatProviderKeyId ? safe.chatModel : (workspace?.chatModel ?? safe.chatModel),
+        chatReasoningEffort: safe.chatProviderKeyId
+          ? (safe.chatReasoningEffort ?? null)
+          : (workspace?.chatReasoningEffort ?? safe.chatReasoningEffort ?? null),
+        embeddingProviderKeyId: safe.embeddingProviderKeyId ?? workspace?.embeddingProviderKeyId ?? null,
+        embeddingModel: safe.embeddingProviderKeyId
+          ? safe.embeddingModel
+          : (workspace?.embeddingModel ?? safe.embeddingModel),
         allowedDomains: wsDomains.length > 0 ? wsDomains : safe.allowedDomains,
       })),
     });
   });
 
-  admin.post('/agents', async (c) => {
+  admin.post('/agents', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
     const rawBody = await c.req.json().catch(() => null);
     const parsed = CreateAgentSchema.safeParse(rawBody);
@@ -1247,7 +1595,11 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       rawBody && typeof rawBody === 'object' ? (rawBody as Record<string, unknown>) : {};
     const hasExplicitDomains = Array.isArray(rawObj.allowedDomains);
     const resolvedDomains =
-      wsDomains.length > 0 && !hasExplicitDomains ? wsDomains : parsed.data.allowedDomains;
+      wsDomains.length > 0 && !hasExplicitDomains
+        ? wsDomains
+        : !hasExplicitDomains && config.nodeEnv === 'production'
+          ? []
+          : parsed.data.allowedDomains;
 
     const hasCustomSystemPrompt =
       typeof rawObj.systemPrompt === 'string' && rawObj.systemPrompt.trim().length > 0;
@@ -1261,19 +1613,33 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       ? parsed.data.welcomeMessage
       : DEFAULT_WELCOME_BY_LANG[parsed.data.defaultLanguage];
 
+    const [chatKeyOk, embKeyOk] = await Promise.all([
+      validateWorkspaceKeyRef(parsed.data.chatProviderKeyId, workspaceId, 'chat'),
+      validateWorkspaceKeyRef(parsed.data.embeddingProviderKeyId, workspaceId, 'embedding'),
+    ]);
+    if (!chatKeyOk || !embKeyOk) {
+      return c.json({ error: 'Provider key not found in account or incompatible purpose' }, 400);
+    }
+
+    const isPlus = await auth.isWorkspacePlus(workspaceId);
     const widgetJwtSecret = generateRandomToken(32);
     const [created] = await db
       .insert(agents)
       .values({
         workspaceId,
         ...parsed.data,
+        showBranding: isPlus ? parsed.data.showBranding : true,
         systemPrompt: resolvedSystemPrompt,
         welcomeMessage: resolvedWelcomeMessage,
         allowedDomains: resolvedDomains,
-        chatProviderKeyId: null,
-        embeddingProviderKeyId: null,
-        chatModel: workspace?.chatModel ?? config.defaultChatModel,
-        embeddingModel: workspace?.embeddingModel ?? config.defaultEmbeddingModel,
+        chatProviderKeyId: parsed.data.chatProviderKeyId ?? null,
+        embeddingProviderKeyId: parsed.data.embeddingProviderKeyId ?? null,
+        chatModel: parsed.data.chatModel ?? workspace?.chatModel ?? config.defaultChatModel,
+        chatReasoningEffort:
+          parsed.data.chatReasoningEffort ??
+          (parsed.data.chatProviderKeyId ? null : (workspace?.chatReasoningEffort ?? null)),
+        embeddingModel:
+          parsed.data.embeddingModel ?? workspace?.embeddingModel ?? config.defaultEmbeddingModel,
         widgetJwtSecretEncrypted: crypto.encrypt(widgetJwtSecret),
       })
       .returning();
@@ -1283,10 +1649,12 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
 
   admin.get('/agents/:agentId', async (c) => {
     const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    if (!isUuid(agentId)) return c.json({ error: 'Agent not found' }, 404);
     const [workspace, row] = await Promise.all([
       db.query.workspaces.findFirst({ where: eq(workspaces.id, workspaceId) }),
       db.query.agents.findFirst({
-        where: and(eq(agents.id, c.req.param('agentId')), eq(agents.workspaceId, workspaceId)),
+        where: and(eq(agents.id, agentId), eq(agents.workspaceId, workspaceId)),
       }),
     ]);
     if (!row) return c.json({ error: 'Agent not found' }, 404);
@@ -1295,40 +1663,104 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({
       item: {
         ...safe,
-        chatModel: workspace?.chatModel ?? safe.chatModel,
-        embeddingModel: workspace?.embeddingModel ?? safe.embeddingModel,
+        chatProviderKeyId: safe.chatProviderKeyId ?? workspace?.chatProviderKeyId ?? null,
+        chatModel: safe.chatProviderKeyId ? safe.chatModel : (workspace?.chatModel ?? safe.chatModel),
+        chatReasoningEffort: safe.chatProviderKeyId
+          ? (safe.chatReasoningEffort ?? null)
+          : (workspace?.chatReasoningEffort ?? safe.chatReasoningEffort ?? null),
+        embeddingProviderKeyId: safe.embeddingProviderKeyId ?? workspace?.embeddingProviderKeyId ?? null,
+        embeddingModel: safe.embeddingProviderKeyId
+          ? safe.embeddingModel
+          : (workspace?.embeddingModel ?? safe.embeddingModel),
         allowedDomains: wsDomains.length > 0 ? wsDomains : safe.allowedDomains,
       },
     });
   });
 
-  admin.patch('/agents/:agentId', async (c) => {
+  admin.patch('/agents/:agentId', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
+    if (!isUuid(agentId)) return c.json({ error: 'Agent not found' }, 404);
     const parsed = UpdateAgentSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
       return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
     }
-    const [existing, workspace] = await Promise.all([
+    const [existing, workspace, chatKeyOk, embKeyOk] = await Promise.all([
       db.query.agents.findFirst({
         where: and(eq(agents.id, agentId), eq(agents.workspaceId, workspaceId)),
       }),
       db.query.workspaces.findFirst({ where: eq(workspaces.id, workspaceId) }),
+      validateWorkspaceKeyRef(parsed.data.chatProviderKeyId, workspaceId, 'chat'),
+      validateWorkspaceKeyRef(parsed.data.embeddingProviderKeyId, workspaceId, 'embedding'),
     ]);
     if (!existing) return c.json({ error: 'Agent not found' }, 404);
+    if (!chatKeyOk || !embKeyOk) {
+      return c.json({ error: 'Provider key not found in account or incompatible purpose' }, 400);
+    }
 
+    const currentEffectiveEmbModel = existing.embeddingProviderKeyId
+      ? existing.embeddingModel
+      : (workspace?.embeddingModel ?? existing.embeddingModel);
+    const nextEmbeddingModel = parsed.data.embeddingModel ?? currentEffectiveEmbModel;
+    const embeddingModelChanged = nextEmbeddingModel !== currentEffectiveEmbModel;
+    const embeddingKeyChanged =
+      parsed.data.embeddingProviderKeyId !== undefined &&
+      parsed.data.embeddingProviderKeyId !==
+        (existing.embeddingProviderKeyId ?? workspace?.embeddingProviderKeyId ?? null);
+
+    if (embeddingModelChanged) {
+      const mismatch = await checkEmbeddingModelMismatch(db, agentId, nextEmbeddingModel);
+      if (mismatch.hasIndexedChunks && !parsed.data.confirmReindex) {
+        return c.json(
+          {
+            error: 'EMBEDDING_REINDEX_REQUIRED',
+            message: `This agent has ${mismatch.chunkCount} chunks indexed with "${mismatch.currentModel}". Confirm reindex to switch to "${nextEmbeddingModel}".`,
+            currentModel: mismatch.currentModel,
+            chunkCount: mismatch.chunkCount,
+          },
+          409
+        );
+      }
+    }
+
+    const isPlus = await auth.isWorkspacePlus(workspaceId);
+    const { confirmReindex, ...agentPatch } = parsed.data;
+    if (!isPlus) {
+      agentPatch.showBranding = true;
+    }
     const [updated] = await db
       .update(agents)
-      .set({ ...parsed.data, updatedAt: new Date() })
+      .set({ ...agentPatch, updatedAt: new Date() })
       .where(and(eq(agents.id, agentId), eq(agents.workspaceId, workspaceId)))
       .returning();
+
+    if (confirmReindex && (embeddingModelChanged || embeddingKeyChanged)) {
+      await db
+        .delete(knowledgeChunks)
+        .where(and(eq(knowledgeChunks.agentId, agentId), eq(knowledgeChunks.workspaceId, workspaceId)));
+      const sources = await db.query.knowledgeSources.findMany({
+        where: and(eq(knowledgeSources.agentId, agentId), eq(knowledgeSources.workspaceId, workspaceId)),
+      });
+      for (const s of sources) {
+        await jobs.enqueueKnowledgeIngest({ sourceId: s.id, workspaceId, agentId });
+      }
+    }
+
+    invalidateWidgetMetaCache(agentId, workspaceId);
 
     const { widgetJwtSecretEncrypted: _s, ...safe } = updated!;
     return c.json({
       item: {
         ...safe,
-        chatModel: workspace?.chatModel ?? safe.chatModel,
-        embeddingModel: workspace?.embeddingModel ?? safe.embeddingModel,
+        chatProviderKeyId: safe.chatProviderKeyId ?? workspace?.chatProviderKeyId ?? null,
+        chatModel: safe.chatProviderKeyId ? safe.chatModel : (workspace?.chatModel ?? safe.chatModel),
+        chatReasoningEffort: safe.chatProviderKeyId
+          ? (safe.chatReasoningEffort ?? null)
+          : (workspace?.chatReasoningEffort ?? safe.chatReasoningEffort ?? null),
+        embeddingProviderKeyId: safe.embeddingProviderKeyId ?? workspace?.embeddingProviderKeyId ?? null,
+        embeddingModel: safe.embeddingProviderKeyId
+          ? safe.embeddingModel
+          : (workspace?.embeddingModel ?? safe.embeddingModel),
       },
     });
   });
@@ -1336,17 +1768,20 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
   admin.delete('/agents/:agentId', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
+    if (!isUuid(agentId)) return c.json({ error: 'Agent not found' }, 404);
     const [deleted] = await db
       .delete(agents)
       .where(and(eq(agents.id, agentId), eq(agents.workspaceId, workspaceId)))
       .returning({ id: agents.id });
     if (!deleted) return c.json({ error: 'Agent not found' }, 404);
+    invalidateWidgetMetaCache(agentId, workspaceId);
     return c.json({ ok: true, id: deleted.id });
   });
 
   admin.post('/agents/:agentId/rotate-jwt-secret', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
+    if (!isUuid(agentId)) return c.json({ error: 'Agent not found' }, 404);
     const newSecret = generateRandomToken(32);
     const [updated] = await db
       .update(agents)
@@ -1354,6 +1789,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       .where(and(eq(agents.id, agentId), eq(agents.workspaceId, workspaceId)))
       .returning();
     if (!updated) return c.json({ error: 'Agent not found' }, 404);
+    invalidateWidgetMetaCache(agentId, workspaceId);
     return c.json({ widgetJwtSecretOnce: newSecret });
   });
 
@@ -1372,45 +1808,92 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     const agent = await assertAgentOwner(agentId, workspaceId);
     if (!agent) return c.json({ error: 'Agent not found' }, 404);
 
-    const [convCount, openTicketCount, bookingCount, leadCount, sourceStats, usageStats, recentBookings, recentTickets] =
-      await Promise.all([
-        db.select({ count: sql<number>`count(*)::int` }).from(conversations).where(and(eq(conversations.agentId, agentId), eq(conversations.workspaceId, workspaceId))),
-        db.select({ count: sql<number>`count(*)::int` }).from(tickets).where(and(eq(tickets.agentId, agentId), eq(tickets.status, 'open'))),
-        db.select({ count: sql<number>`count(*)::int` }).from(bookings).where(and(eq(bookings.agentId, agentId), eq(bookings.status, 'confirmed'))),
-        db.select({ count: sql<number>`count(*)::int` }).from(leads).where(eq(leads.agentId, agentId)),
-        db.select({
-          total: sql<number>`count(*)::int`,
-          ready: sql<number>`count(*) filter (where status = 'ready')::int`,
-          chunks: sql<number>`coalesce(sum(chunk_count), 0)::int`,
-        }).from(knowledgeSources).where(eq(knowledgeSources.agentId, agentId)),
-        db.select({
-          turns: sql<number>`count(*)::int`,
-          tokens: sql<number>`coalesce(sum(tokens_estimated), 0)::int`,
-          toolCalls: sql<number>`coalesce(sum(tool_calls_count), 0)::int`,
-        }).from(usageEvents).where(eq(usageEvents.agentId, agentId)),
-        db.query.bookings.findMany({
-          where: and(eq(bookings.agentId, agentId), eq(bookings.status, 'confirmed')),
-          orderBy: [desc(bookings.startsAt)],
-          limit: 5,
-        }),
-        db.query.tickets.findMany({
-          where: eq(tickets.agentId, agentId),
-          orderBy: [desc(tickets.createdAt)],
-          limit: 5,
-        }),
-      ]);
+    const [
+      aggRes,
+      recentBookings,
+      recentTickets,
+      recentConversations,
+      recentLeads,
+      workspaceRow,
+      keysCountRes,
+    ] = await Promise.all([
+      pool.query(
+        `SELECT
+          (SELECT count(*)::int FROM conversations WHERE agent_id = $1 AND workspace_id = $2) AS conv_count,
+          (SELECT count(*)::int FROM tickets WHERE agent_id = $1 AND workspace_id = $2 AND status = 'open') AS open_ticket_count,
+          (SELECT count(*)::int FROM bookings WHERE agent_id = $1 AND workspace_id = $2 AND status = 'confirmed') AS booking_count,
+          (SELECT count(*)::int FROM leads WHERE agent_id = $1 AND workspace_id = $2) AS lead_count,
+          (SELECT count(*)::int FROM knowledge_sources WHERE agent_id = $1 AND workspace_id = $2) AS kb_total,
+          (SELECT count(*)::int FROM knowledge_sources WHERE agent_id = $1 AND workspace_id = $2 AND status = 'ready') AS kb_ready,
+          (SELECT coalesce(sum(chunk_count), 0)::int FROM knowledge_sources WHERE agent_id = $1 AND workspace_id = $2) AS kb_chunks,
+          (SELECT count(*)::int FROM usage_events WHERE agent_id = $1 AND workspace_id = $2) AS usage_turns,
+          (SELECT coalesce(sum(tokens_estimated), 0)::int FROM usage_events WHERE agent_id = $1 AND workspace_id = $2) AS usage_tokens,
+          (SELECT coalesce(sum(tool_calls_count), 0)::int FROM usage_events WHERE agent_id = $1 AND workspace_id = $2) AS usage_tool_calls`,
+        [agentId, workspaceId]
+      ),
+      db.query.bookings.findMany({
+        where: and(eq(bookings.agentId, agentId), eq(bookings.workspaceId, workspaceId), eq(bookings.status, 'confirmed')),
+        orderBy: [desc(bookings.startsAt)],
+        limit: 5,
+      }),
+      db.query.tickets.findMany({
+        where: and(eq(tickets.agentId, agentId), eq(tickets.workspaceId, workspaceId)),
+        orderBy: [desc(tickets.createdAt)],
+        limit: 5,
+      }),
+      db.query.conversations.findMany({
+        where: and(eq(conversations.agentId, agentId), eq(conversations.workspaceId, workspaceId)),
+        orderBy: [desc(conversations.updatedAt)],
+        limit: 4,
+      }),
+      db.query.leads.findMany({
+        where: and(eq(leads.agentId, agentId), eq(leads.workspaceId, workspaceId)),
+        orderBy: [desc(leads.createdAt)],
+        limit: 4,
+      }),
+      db.query.workspaces.findFirst({
+        where: eq(workspaces.id, workspaceId),
+        columns: {
+          chatModel: true,
+          embeddingModel: true,
+        },
+      }),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(providerKeys)
+        .where(eq(providerKeys.workspaceId, workspaceId)),
+    ]);
 
+    const agg = aggRes.rows[0] ?? {};
     return c.json({
       kpis: {
-        conversations: convCount[0]?.count ?? 0,
-        openTickets: openTicketCount[0]?.count ?? 0,
-        bookings: bookingCount[0]?.count ?? 0,
-        leads: leadCount[0]?.count ?? 0,
+        conversations: agg.conv_count ?? 0,
+        openTickets: agg.open_ticket_count ?? 0,
+        bookings: agg.booking_count ?? 0,
+        leads: agg.lead_count ?? 0,
       },
-      knowledge: sourceStats[0] ?? { total: 0, ready: 0, chunks: 0 },
-      usage: usageStats[0] ?? { turns: 0, tokens: 0, toolCalls: 0 },
+      knowledge: {
+        total: agg.kb_total ?? 0,
+        ready: agg.kb_ready ?? 0,
+        chunks: agg.kb_chunks ?? 0,
+      },
+      usage: {
+        turns: agg.usage_turns ?? 0,
+        tokens: agg.usage_tokens ?? 0,
+        toolCalls: agg.usage_tool_calls ?? 0,
+      },
       upcomingBookings: recentBookings,
       recentTickets,
+      recentConversations,
+      recentLeads,
+      aiStatus: {
+        gateway: false,
+        keys: keysCountRes[0]?.count ?? 0,
+        chatModel: agent.chatProviderKeyId ? agent.chatModel : (workspaceRow?.chatModel ?? agent.chatModel),
+        embeddingModel: agent.embeddingProviderKeyId
+          ? agent.embeddingModel
+          : (workspaceRow?.embeddingModel ?? agent.embeddingModel),
+      },
     });
   });
 
@@ -1419,17 +1902,49 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
     if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const isSummary = c.req.query('summary') === '1';
     const items = await db.query.knowledgeSources.findMany({
       where: and(eq(knowledgeSources.agentId, agentId), eq(knowledgeSources.workspaceId, workspaceId)),
       orderBy: [desc(knowledgeSources.createdAt)],
+      ...(isSummary ? { columns: { rawContent: false } } : {}),
     });
     return c.json({ items });
   });
+
+  admin.get('/agents/:agentId/knowledge/:sourceId', async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const sourceId = c.req.param('sourceId');
+    if (!isUuid(agentId) || !isUuid(sourceId)) return c.json({ error: 'Source not found' }, 404);
+    const item = await db.query.knowledgeSources.findFirst({
+      where: and(
+        eq(knowledgeSources.id, sourceId),
+        eq(knowledgeSources.agentId, agentId),
+        eq(knowledgeSources.workspaceId, workspaceId)
+      ),
+    });
+    if (!item) return c.json({ error: 'Source not found' }, 404);
+    return c.json({ item, source: item });
+  });
+
+  async function assertKnowledgeLimit(workspaceId: string): Promise<string | null> {
+    if (await auth.isWorkspacePlus(workspaceId)) return null;
+    const [row] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(knowledgeSources)
+      .where(eq(knowledgeSources.workspaceId, workspaceId));
+    if ((row?.count ?? 0) >= FREE_PLAN_LIMITS.maxKnowledgeSources) {
+      return `Free plan allows up to ${FREE_PLAN_LIMITS.maxKnowledgeSources} knowledge sources. Upgrade to Plus for unlimited knowledge.`;
+    }
+    return null;
+  }
 
   admin.post('/agents/:agentId/knowledge/text', async (c) => {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
     if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const limitErr = await assertKnowledgeLimit(workspaceId);
+    if (limitErr) return c.json({ error: limitErr }, 403);
     const parsed = CreateKnowledgeTextSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
 
@@ -1454,6 +1969,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
     if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const limitErr = await assertKnowledgeLimit(workspaceId);
+    if (limitErr) return c.json({ error: limitErr }, 403);
     const parsed = CreateKnowledgeUrlSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
 
@@ -1465,6 +1982,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
         type: parsed.data.crawlType,
         title: parsed.data.title || parsed.data.url,
         sourceUrl: parsed.data.url,
+        syncInterval: parsed.data.syncInterval,
+        maxPages: parsed.data.maxPages,
         status: 'pending',
       })
       .returning();
@@ -1483,6 +2002,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
     if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const limitErr = await assertKnowledgeLimit(workspaceId);
+    if (limitErr) return c.json({ error: limitErr }, 403);
 
     const body = await c.req.parseBody();
     const file = body['file'];
@@ -1529,9 +2050,14 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
     }
 
-    const { title, content, sourceUrl } = parsed.data;
-    if (title === undefined && content === undefined && sourceUrl === undefined) {
-      return c.json({ error: 'At least one field (title, content, or sourceUrl) must be provided' }, 400);
+    const { title, content, sourceUrl, syncInterval } = parsed.data;
+    if (
+      title === undefined &&
+      content === undefined &&
+      sourceUrl === undefined &&
+      syncInterval === undefined
+    ) {
+      return c.json({ error: 'At least one field must be provided' }, 400);
     }
 
     const existing = await db.query.knowledgeSources.findFirst({
@@ -1572,6 +2098,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     if (title !== undefined) updateSet.title = title;
     if (content !== undefined) updateSet.rawContent = content;
     if (sourceUrl !== undefined) updateSet.sourceUrl = nextSourceUrl;
+    if (syncInterval !== undefined) updateSet.syncInterval = syncInterval;
     if (needsReingest) {
       updateSet.status = 'pending';
       updateSet.errorMessage = null;
@@ -1607,12 +2134,80 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({ item: updated, source: updated });
   });
 
+  admin.post('/agents/:agentId/knowledge/:sourceId/resync', async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const sourceId = c.req.param('sourceId');
+    if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    if (!isUuid(sourceId)) return c.json({ error: 'Source not found' }, 404);
+
+    const existing = await db.query.knowledgeSources.findFirst({
+      where: and(
+        eq(knowledgeSources.id, sourceId),
+        eq(knowledgeSources.agentId, agentId),
+        eq(knowledgeSources.workspaceId, workspaceId)
+      ),
+    });
+    if (!existing) return c.json({ error: 'Source not found' }, 404);
+
+    const [updated] = await db
+      .update(knowledgeSources)
+      .set({ status: 'pending', errorMessage: null, updatedAt: new Date() })
+      .where(eq(knowledgeSources.id, existing.id))
+      .returning();
+
+    await jobs.enqueueKnowledgeIngest({
+      sourceId: existing.id,
+      workspaceId,
+      agentId,
+      ...(existing.type === 'url' || existing.type === 'sitemap' || existing.type === 'llms_txt'
+        ? {
+            crawlType: existing.type,
+            maxPages: existing.maxPages ?? 10,
+            allowLoopbackForTest:
+              config.nodeEnv === 'test' && c.req.header('x-test-allow-loopback') === '1',
+          }
+        : {}),
+    });
+
+    return c.json({ item: updated });
+  });
+
+  admin.post('/agents/:agentId/knowledge/debug', async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const parsed = DebugKnowledgeSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+
+    try {
+      const embeddingCreds = await jobs.resolveEmbeddingCredentials(agentId);
+      const chunks = await hybridSearchKnowledge({
+        pool,
+        workspaceId,
+        agentId,
+        query: parsed.data.query,
+        embeddingCreds,
+        config,
+        topK: parsed.data.limit,
+      });
+      return c.json({ query: parsed.data.query, chunks });
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
+  });
+
   admin.delete('/agents/:agentId/knowledge/:sourceId', async (c) => {
     const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const sourceId = c.req.param('sourceId');
+    if (!isUuid(agentId) || !isUuid(sourceId)) {
+      return c.json({ error: 'Source not found' }, 404);
+    }
     const source = await db.query.knowledgeSources.findFirst({
       where: and(
-        eq(knowledgeSources.id, c.req.param('sourceId')),
-        eq(knowledgeSources.agentId, c.req.param('agentId')),
+        eq(knowledgeSources.id, sourceId),
+        eq(knowledgeSources.agentId, agentId),
         eq(knowledgeSources.workspaceId, workspaceId)
       ),
     });
@@ -1641,7 +2236,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     });
   });
 
-  admin.post('/agents/:agentId/tools', async (c) => {
+  admin.post('/agents/:agentId/tools', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
     if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
@@ -1658,8 +2253,11 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({ item: { ...safe, hasHeaders: Boolean(_h) } }, 201);
   });
 
-  admin.patch('/agents/:agentId/tools/:toolId', async (c) => {
+  admin.patch('/agents/:agentId/tools/:toolId', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const toolId = c.req.param('toolId');
+    if (!isUuid(agentId) || !isUuid(toolId)) return c.json({ error: 'Tool not found' }, 404);
     const parsed = UpdateToolSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
     const { headers, ...rest } = parsed.data;
@@ -1672,8 +2270,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       .set(patch)
       .where(
         and(
-          eq(tools.id, c.req.param('toolId')),
-          eq(tools.agentId, c.req.param('agentId')),
+          eq(tools.id, toolId),
+          eq(tools.agentId, agentId),
           eq(tools.workspaceId, workspaceId)
         )
       )
@@ -1683,29 +2281,35 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({ item: { ...safe, hasHeaders: Boolean(_h) } });
   });
 
-  admin.delete('/agents/:agentId/tools/:toolId', async (c) => {
+  admin.delete('/agents/:agentId/tools/:toolId', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const toolId = c.req.param('toolId');
+    if (!isUuid(agentId) || !isUuid(toolId)) return c.json({ error: 'Tool not found' }, 404);
     await db
       .delete(tools)
       .where(
         and(
-          eq(tools.id, c.req.param('toolId')),
-          eq(tools.agentId, c.req.param('agentId')),
+          eq(tools.id, toolId),
+          eq(tools.agentId, agentId),
           eq(tools.workspaceId, workspaceId)
         )
       );
     return c.json({ ok: true });
   });
 
-  admin.post('/agents/:agentId/tools/:toolId/test', async (c) => {
+  admin.post('/agents/:agentId/tools/:toolId/test', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const toolId = c.req.param('toolId');
+    if (!isUuid(agentId) || !isUuid(toolId)) return c.json({ error: 'Tool not found' }, 404);
     const parsed = TestToolSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return c.json({ error: 'Validation failed' }, 400);
 
     const toolRow = await db.query.tools.findFirst({
       where: and(
-        eq(tools.id, c.req.param('toolId')),
-        eq(tools.agentId, c.req.param('agentId')),
+        eq(tools.id, toolId),
+        eq(tools.agentId, agentId),
         eq(tools.workspaceId, workspaceId)
       ),
     });
@@ -1749,7 +2353,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     });
   });
 
-  admin.post('/agents/:agentId/mcp-servers', async (c) => {
+  admin.post('/agents/:agentId/mcp-servers', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
     if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
@@ -1765,42 +2369,58 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
         headersEncrypted: Object.keys(headers).length > 0 ? crypto.encryptJson(headers) : null,
       })
       .returning();
+    invalidateMcpToolsCache(created!.id);
     const { headersEncrypted: _h, ...safe } = created!;
     return c.json({ item: { ...safe, hasHeaders: Boolean(_h) } }, 201);
   });
 
-  admin.post('/agents/:agentId/mcp-servers/:serverId/discover', async (c) => {
+  admin.post('/agents/:agentId/mcp-servers/:serverId/discover', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const serverId = c.req.param('serverId');
+    if (!isUuid(agentId) || !isUuid(serverId)) return c.json({ error: 'MCP server not found' }, 404);
     const server = await db.query.mcpServers.findFirst({
       where: and(
-        eq(mcpServers.id, c.req.param('serverId')),
-        eq(mcpServers.agentId, c.req.param('agentId')),
+        eq(mcpServers.id, serverId),
+        eq(mcpServers.agentId, agentId),
         eq(mcpServers.workspaceId, workspaceId)
       ),
     });
     if (!server) return c.json({ error: 'MCP server not found' }, 404);
     try {
+      invalidateMcpToolsCache(server.id);
       const headers = server.headersEncrypted
         ? crypto.decryptJson<Record<string, string>>(server.headersEncrypted)
         : {};
-      const remoteTools = await listRemoteMcpTools(server.url, headers);
+      const remoteTools = await listRemoteMcpTools(
+        server.url,
+        headers,
+        config.nodeEnv === 'test' && c.req.header('x-test-allow-loopback') === '1'
+      );
       return c.json({ tools: remoteTools });
     } catch (err) {
+      if (err instanceof SsrfBlockedError) {
+        return c.json({ error: err.message, code: 'SSRF_BLOCKED' }, 403);
+      }
       return c.json({ error: (err as Error).message }, 400);
     }
   });
 
-  admin.delete('/agents/:agentId/mcp-servers/:serverId', async (c) => {
+  admin.delete('/agents/:agentId/mcp-servers/:serverId', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const serverId = c.req.param('serverId');
+    if (!isUuid(agentId) || !isUuid(serverId)) return c.json({ error: 'MCP server not found' }, 404);
     await db
       .delete(mcpServers)
       .where(
         and(
-          eq(mcpServers.id, c.req.param('serverId')),
-          eq(mcpServers.agentId, c.req.param('agentId')),
+          eq(mcpServers.id, serverId),
+          eq(mcpServers.agentId, agentId),
           eq(mcpServers.workspaceId, workspaceId)
         )
       );
+    invalidateMcpToolsCache(serverId);
     return c.json({ ok: true });
   });
 
@@ -1831,6 +2451,9 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
 
   admin.patch('/agents/:agentId/products/:productId', async (c) => {
     const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const productId = c.req.param('productId');
+    if (!isUuid(agentId) || !isUuid(productId)) return c.json({ error: 'Product not found' }, 404);
     const parsed = UpdateProductSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'Validation failed' }, 400);
     const [updated] = await db
@@ -1838,8 +2461,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       .set(parsed.data)
       .where(
         and(
-          eq(products.id, c.req.param('productId')),
-          eq(products.agentId, c.req.param('agentId')),
+          eq(products.id, productId),
+          eq(products.agentId, agentId),
           eq(products.workspaceId, workspaceId)
         )
       )
@@ -1850,12 +2473,15 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
 
   admin.delete('/agents/:agentId/products/:productId', async (c) => {
     const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const productId = c.req.param('productId');
+    if (!isUuid(agentId) || !isUuid(productId)) return c.json({ error: 'Product not found' }, 404);
     await db
       .delete(products)
       .where(
         and(
-          eq(products.id, c.req.param('productId')),
-          eq(products.agentId, c.req.param('agentId')),
+          eq(products.id, productId),
+          eq(products.agentId, agentId),
           eq(products.workspaceId, workspaceId)
         )
       );
@@ -1868,10 +2494,14 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     const agentId = c.req.param('agentId');
     if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
     const [rules, blocks, bookingRows] = await Promise.all([
-      db.query.availabilityRules.findMany({ where: eq(availabilityRules.agentId, agentId) }),
-      db.query.availabilityBlocks.findMany({ where: eq(availabilityBlocks.agentId, agentId) }),
+      db.query.availabilityRules.findMany({
+        where: and(eq(availabilityRules.agentId, agentId), eq(availabilityRules.workspaceId, workspaceId)),
+      }),
+      db.query.availabilityBlocks.findMany({
+        where: and(eq(availabilityBlocks.agentId, agentId), eq(availabilityBlocks.workspaceId, workspaceId)),
+      }),
       db.query.bookings.findMany({
-        where: eq(bookings.agentId, agentId),
+        where: and(eq(bookings.agentId, agentId), eq(bookings.workspaceId, workspaceId)),
         orderBy: [desc(bookings.startsAt)],
       }),
     ]);
@@ -1893,11 +2523,15 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
 
   admin.delete('/agents/:agentId/availability-rules/:ruleId', async (c) => {
     const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const ruleId = c.req.param('ruleId');
+    if (!isUuid(agentId) || !isUuid(ruleId)) return c.json({ error: 'Rule not found' }, 404);
     await db
       .delete(availabilityRules)
       .where(
         and(
-          eq(availabilityRules.id, c.req.param('ruleId')),
+          eq(availabilityRules.id, ruleId),
+          eq(availabilityRules.agentId, agentId),
           eq(availabilityRules.workspaceId, workspaceId)
         )
       );
@@ -1923,15 +2557,35 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({ item: created }, 201);
   });
 
-  admin.delete('/agents/:agentId/bookings/:bookingId', async (c) => {
+  admin.post('/agents/:agentId/bookings/:bookingId/cancel', async (c) => {
     const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const bookingId = c.req.param('bookingId');
+    if (!isUuid(agentId) || !isUuid(bookingId)) return c.json({ error: 'Booking not found' }, 404);
     await db
       .update(bookings)
       .set({ status: 'cancelled' })
       .where(
         and(
-          eq(bookings.id, c.req.param('bookingId')),
-          eq(bookings.agentId, c.req.param('agentId')),
+          eq(bookings.id, bookingId),
+          eq(bookings.agentId, agentId),
+          eq(bookings.workspaceId, workspaceId)
+        )
+      );
+    return c.json({ ok: true });
+  });
+
+  admin.delete('/agents/:agentId/bookings/:bookingId', async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const bookingId = c.req.param('bookingId');
+    if (!isUuid(agentId) || !isUuid(bookingId)) return c.json({ error: 'Booking not found' }, 404);
+    await db
+      .delete(bookings)
+      .where(
+        and(
+          eq(bookings.id, bookingId),
+          eq(bookings.agentId, agentId),
           eq(bookings.workspaceId, workspaceId)
         )
       );
@@ -1964,6 +2618,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     const agentId = c.req.param('agentId');
     if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
     const statusFilter = c.req.query('status');
+    const rawLimit = Number(c.req.query('limit'));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 100) : 100;
     const conditions = [
       eq(conversations.agentId, agentId),
       eq(conversations.workspaceId, workspaceId),
@@ -1974,31 +2630,220 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     const items = await db.query.conversations.findMany({
       where: and(...conditions),
       orderBy: [desc(conversations.updatedAt)],
-      limit: 100,
+      limit,
     });
     return c.json({ items });
   });
 
   admin.get('/conversations/:conversationId', async (c) => {
     const { workspaceId } = c.get('authUser');
+    const conversationId = c.req.param('conversationId');
+    if (!isUuid(conversationId)) return c.json({ error: 'Conversation not found' }, 404);
     const conv = await db.query.conversations.findFirst({
       where: and(
-        eq(conversations.id, c.req.param('conversationId')),
+        eq(conversations.id, conversationId),
         eq(conversations.workspaceId, workspaceId)
       ),
     });
     if (!conv) return c.json({ error: 'Conversation not found' }, 404);
-    const [msgRows, traceRows] = await Promise.all([
+    const [msgRows, traceRows, ticketRows, leadRows, bookingRows] = await Promise.all([
       db.query.messages.findMany({
-        where: eq(messages.conversationId, conv.id),
+        where: and(eq(messages.conversationId, conv.id), eq(messages.workspaceId, workspaceId)),
         orderBy: [messages.createdAt],
+        columns: { parts: false },
       }),
       db.query.executionTraces.findMany({
-        where: eq(executionTraces.conversationId, conv.id),
+        where: and(eq(executionTraces.conversationId, conv.id), eq(executionTraces.workspaceId, workspaceId)),
         orderBy: [executionTraces.createdAt],
       }),
+      db.query.tickets.findMany({
+        where: and(eq(tickets.conversationId, conv.id), eq(tickets.workspaceId, workspaceId)),
+        orderBy: [desc(tickets.createdAt)],
+      }),
+      db.query.leads.findMany({
+        where: and(eq(leads.conversationId, conv.id), eq(leads.workspaceId, workspaceId)),
+        orderBy: [desc(leads.createdAt)],
+      }),
+      db.query.bookings.findMany({
+        where: and(eq(bookings.conversationId, conv.id), eq(bookings.workspaceId, workspaceId)),
+        orderBy: [desc(bookings.startsAt)],
+      }),
     ]);
-    return c.json({ conversation: conv, messages: msgRows, traces: traceRows });
+    return c.json({
+      conversation: conv,
+      messages: msgRows,
+      traces: traceRows,
+      tickets: ticketRows,
+      leads: leadRows,
+      bookings: bookingRows,
+    });
+  });
+
+  admin.post('/conversations/:conversationId/messages', async (c) => {
+    const { workspaceId, name: actorName } = c.get('authUser');
+    const conversationId = c.req.param('conversationId');
+    if (!isUuid(conversationId)) return c.json({ error: 'Conversation not found' }, 404);
+    const parsed = HumanReplySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+
+    const conv = await db.query.conversations.findFirst({
+      where: and(eq(conversations.id, conversationId), eq(conversations.workspaceId, workspaceId)),
+    });
+    if (!conv) return c.json({ error: 'Conversation not found' }, 404);
+
+    const [created] = await db
+      .insert(messages)
+      .values({
+        workspaceId,
+        conversationId: conv.id,
+        role: 'human',
+        content: parsed.data.content,
+        senderName: actorName,
+      })
+      .returning();
+
+    const nextStatus = parsed.data.resolve ? 'resolved_ai' : 'human_active';
+    await db
+      .update(conversations)
+      .set({
+        status: nextStatus,
+        messageCount: conv.messageCount + 1,
+        updatedAt: new Date(),
+      })
+      .where(eq(conversations.id, conv.id));
+
+    return c.json({ message: created, status: nextStatus }, 201);
+  });
+
+  // --- Data Export (CSV / JSON) ---
+  function escapeCsvCell(val: unknown): string {
+    const raw = val === null || val === undefined ? '' : String(val);
+    const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    if (/[",\n\r]/.test(neutralized)) {
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    }
+    return neutralized;
+  }
+
+  admin.get('/agents/:agentId/export/:resource', async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const resource = c.req.param('resource');
+    const format = c.req.query('format') === 'json' ? 'json' : 'csv';
+    if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+
+    let rows: Array<Record<string, unknown>> = [];
+    if (resource === 'leads') {
+      rows = await db.query.leads.findMany({
+        where: and(eq(leads.agentId, agentId), eq(leads.workspaceId, workspaceId)),
+        orderBy: [desc(leads.createdAt)],
+        limit: 5000,
+      });
+    } else if (resource === 'tickets') {
+      rows = await db.query.tickets.findMany({
+        where: and(eq(tickets.agentId, agentId), eq(tickets.workspaceId, workspaceId)),
+        orderBy: [desc(tickets.createdAt)],
+        limit: 5000,
+      });
+    } else if (resource === 'conversations') {
+      rows = await db.query.conversations.findMany({
+        where: and(eq(conversations.agentId, agentId), eq(conversations.workspaceId, workspaceId)),
+        orderBy: [desc(conversations.updatedAt)],
+        limit: 5000,
+      });
+    } else if (resource === 'bookings') {
+      rows = await db.query.bookings.findMany({
+        where: and(eq(bookings.agentId, agentId), eq(bookings.workspaceId, workspaceId)),
+        orderBy: [desc(bookings.startsAt)],
+        limit: 5000,
+      });
+    } else {
+      return c.json({ error: 'Unsupported export resource' }, 400);
+    }
+
+    if (format === 'json') {
+      c.header('Content-Disposition', `attachment; filename="${resource}-${agentId.slice(0, 8)}.json"`);
+      return c.json({ resource, count: rows.length, items: rows });
+    }
+
+    const columns = rows.length > 0 ? Object.keys(rows[0]!) : ['id'];
+    const lines = [columns.join(',')];
+    for (const row of rows) {
+      lines.push(
+        columns
+          .map((col) => {
+            const v = row[col];
+            const serialized =
+              v instanceof Date ? v.toISOString() : v && typeof v === 'object' ? JSON.stringify(v) : v;
+            return escapeCsvCell(serialized);
+          })
+          .join(',')
+      );
+    }
+    c.header('Content-Type', 'text/csv; charset=utf-8');
+    c.header('Content-Disposition', `attachment; filename="${resource}-${agentId.slice(0, 8)}.csv"`);
+    return c.body(lines.join('\n'));
+  });
+
+  // --- Headless API Keys ---
+  admin.get('/api-keys', async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const items = await db
+      .select({
+        id: apiKeys.id,
+        name: apiKeys.name,
+        keyPrefix: apiKeys.keyPrefix,
+        scopes: apiKeys.scopes,
+        lastUsedAt: apiKeys.lastUsedAt,
+        revokedAt: apiKeys.revokedAt,
+        createdAt: apiKeys.createdAt,
+      })
+      .from(apiKeys)
+      .where(and(eq(apiKeys.workspaceId, workspaceId), isNull(apiKeys.revokedAt)))
+      .orderBy(desc(apiKeys.createdAt));
+    return c.json({ items });
+  });
+
+  admin.post('/api-keys', requireAdminOrOwner, async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const parsed = CreateApiKeySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+
+    const rawKey = `amk_${generateRandomToken(24)}`;
+    const keyHash = sha256Hex(rawKey);
+    const keyPrefix = rawKey.slice(0, 12);
+
+    const [created] = await db
+      .insert(apiKeys)
+      .values({
+        workspaceId,
+        name: parsed.data.name,
+        keyPrefix,
+        keyHash,
+        scopes: parsed.data.scopes,
+      })
+      .returning({
+        id: apiKeys.id,
+        name: apiKeys.name,
+        keyPrefix: apiKeys.keyPrefix,
+        scopes: apiKeys.scopes,
+        createdAt: apiKeys.createdAt,
+      });
+
+    return c.json({ item: created, apiKeyOnce: rawKey }, 201);
+  });
+
+  admin.delete('/api-keys/:keyId', requireAdminOrOwner, async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const keyId = c.req.param('keyId');
+    if (!isUuid(keyId)) return c.json({ error: 'API key not found' }, 404);
+    const [revoked] = await db
+      .update(apiKeys)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(apiKeys.id, keyId), eq(apiKeys.workspaceId, workspaceId), isNull(apiKeys.revokedAt)))
+      .returning({ id: apiKeys.id });
+    if (!revoked) return c.json({ error: 'API key not found' }, 404);
+    return c.json({ ok: true });
   });
 
   // --- Tickets & Leads ---
@@ -2006,15 +2851,21 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
     if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const rawLimit = Number(c.req.query('limit'));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 500) : 200;
     const items = await db.query.tickets.findMany({
       where: and(eq(tickets.agentId, agentId), eq(tickets.workspaceId, workspaceId)),
       orderBy: [desc(tickets.createdAt)],
+      limit,
     });
     return c.json({ items });
   });
 
   admin.patch('/agents/:agentId/tickets/:ticketId', async (c) => {
     const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const ticketId = c.req.param('ticketId');
+    if (!isUuid(agentId) || !isUuid(ticketId)) return c.json({ error: 'Ticket not found' }, 404);
     const parsed = UpdateTicketSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'Validation failed' }, 400);
     const [updated] = await db
@@ -2022,8 +2873,8 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       .set({ ...parsed.data, updatedAt: new Date() })
       .where(
         and(
-          eq(tickets.id, c.req.param('ticketId')),
-          eq(tickets.agentId, c.req.param('agentId')),
+          eq(tickets.id, ticketId),
+          eq(tickets.agentId, agentId),
           eq(tickets.workspaceId, workspaceId)
         )
       )
@@ -2036,9 +2887,12 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
     if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const rawLimit = Number(c.req.query('limit'));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 500) : 200;
     const items = await db.query.leads.findMany({
       where: and(eq(leads.agentId, agentId), eq(leads.workspaceId, workspaceId)),
       orderBy: [desc(leads.createdAt)],
+      limit,
     });
     return c.json({ items });
   });
@@ -2056,7 +2910,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     });
   });
 
-  admin.post('/agents/:agentId/webhooks', async (c) => {
+  admin.post('/agents/:agentId/webhooks', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
     const agentId = c.req.param('agentId');
     if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
@@ -2077,14 +2931,17 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({ item: safe }, 201);
   });
 
-  admin.delete('/agents/:agentId/webhooks/:webhookId', async (c) => {
+  admin.delete('/agents/:agentId/webhooks/:webhookId', requireAdminOrOwner, async (c) => {
     const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    const webhookId = c.req.param('webhookId');
+    if (!isUuid(agentId) || !isUuid(webhookId)) return c.json({ error: 'Webhook not found' }, 404);
     await db
       .delete(outboundWebhooks)
       .where(
         and(
-          eq(outboundWebhooks.id, c.req.param('webhookId')),
-          eq(outboundWebhooks.agentId, c.req.param('agentId')),
+          eq(outboundWebhooks.id, webhookId),
+          eq(outboundWebhooks.agentId, agentId),
           eq(outboundWebhooks.workspaceId, workspaceId)
         )
       );
@@ -2096,17 +2953,26 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
   // =========================================================================
   // Public Widget API (Dynamic CORS Allowlist per Agent + Rate Limiting)
   // =========================================================================
-  const widgetRateLimit = createRateLimiter({ windowMs: 60_000, maxRequests: 60 });
+  const widgetRateLimit = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 60,
+    trustProxy: config.trustProxy,
+    keyPrefix: 'widget',
+  });
+  const widgetActionRateLimit = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 15,
+    trustProxy: config.trustProxy,
+    keyPrefix: 'widget_action',
+  });
 
   app.use('/api/widget/:agentId/*', widgetRateLimit, async (c, next) => {
     const agentId = c.req.param('agentId');
     if (!agentId || !isUuid(agentId)) return c.json({ error: 'Agent not found' }, 404);
-    const agent = await db.query.agents.findFirst({ where: eq(agents.id, agentId) });
-    if (!agent) return c.json({ error: 'Agent not found' }, 404);
-    const workspace = await db.query.workspaces.findFirst({
-      where: eq(workspaces.id, agent.workspaceId),
-      columns: { allowedDomains: true },
-    });
+    const resolved = await resolveWidgetAgentAndWorkspace(agentId);
+    if (!resolved) return c.json({ error: 'Agent not found' }, 404);
+    const { agent, workspace } = resolved;
+    widgetReqContext.set(c.req.raw, resolved);
 
     const origin = c.req.header('origin');
     const reqHost = c.req.header('host');
@@ -2114,7 +2980,7 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     const allowed = wsDomains.length > 0 ? wsDomains : (agent.allowedDomains ?? []);
     // If Origin header is sent (browser cross-origin request), strictly enforce allowlist + same-app origin
     if (origin) {
-      if (!isOriginAllowed(origin, allowed) && !isSameAppOrDevOrigin(origin, reqHost, config)) {
+      if (!isOriginAllowed(origin, allowed) && !isSameAppOrDevOrigin(origin, config, reqHost)) {
         return c.json({ error: 'Origin not allowed for this agent' }, 403);
       }
       c.header('Access-Control-Allow-Origin', origin);
@@ -2128,11 +2994,37 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return next();
   });
 
-  app.get('/api/widget/:agentId/config', async (c) => {
-    const agent = await db.query.agents.findFirst({
-      where: eq(agents.id, c.req.param('agentId')),
+  async function assertWidgetConversationOwnership(
+    agentId: string,
+    workspaceId: string,
+    conversationId: string | undefined,
+    conversationToken: string | undefined
+  ): Promise<{ ok: true } | { ok: false; status: 403; error: string }> {
+    if (!conversationId) return { ok: true };
+    if (!verifyConversationToken(conversationToken, conversationId, agentId, workspaceId)) {
+      return { ok: false, status: 403, error: 'Invalid or missing conversation token' };
+    }
+    const existing = await db.query.conversations.findFirst({
+      where: and(
+        eq(conversations.id, conversationId),
+        eq(conversations.agentId, agentId),
+        eq(conversations.workspaceId, workspaceId)
+      ),
+      columns: { id: true },
     });
-    if (!agent) return c.json({ error: 'Agent not found' }, 404);
+    if (!existing) {
+      return { ok: false, status: 403, error: 'Conversation not found for this agent' };
+    }
+    return { ok: true };
+  }
+
+  app.get('/api/widget/:agentId/config', async (c) => {
+    const resolved =
+      widgetReqContext.get(c.req.raw) ??
+      (await resolveWidgetAgentAndWorkspace(c.req.param('agentId')));
+    if (!resolved) return c.json({ error: 'Agent not found' }, 404);
+    const { agent } = resolved;
+    c.header('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
     return c.json({
       id: agent.id,
       name: agent.name,
@@ -2141,17 +3033,193 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       starterPrompts: agent.starterPrompts ?? [],
       primaryColor: agent.primaryColor,
       showBranding: agent.showBranding,
+      requireSignedSession: agent.requireSignedSession,
+      widgetConfig: agent.widgetConfig ?? {
+        position: 'bottom-right',
+        theme: 'light',
+        launcherStyle: 'icon',
+        launcherLabel: '',
+        cornerStyle: 'rounded',
+      },
     });
   });
 
-  app.post('/api/widget/:agentId/chat', async (c) => {
-    const agent = await db.query.agents.findFirst({
-      where: eq(agents.id, c.req.param('agentId')),
+  app.get('/api/widget/:agentId/conversations/:conversationId', async (c) => {
+    const resolved =
+      widgetReqContext.get(c.req.raw) ??
+      (await resolveWidgetAgentAndWorkspace(c.req.param('agentId')));
+    if (!resolved) return c.json({ error: 'Agent not found' }, 404);
+    const { agent } = resolved;
+    const conversationId = c.req.param('conversationId');
+    const token = c.req.query('token') ?? c.req.header('x-conversation-token');
+    if (!isUuid(conversationId)) return c.json({ error: 'Conversation not found' }, 404);
+
+    const convCheck = await assertWidgetConversationOwnership(
+      agent.id,
+      agent.workspaceId,
+      conversationId,
+      token
+    );
+    if (!convCheck.ok) return c.json({ error: convCheck.error }, convCheck.status);
+
+    const conv = await db.query.conversations.findFirst({
+      where: and(eq(conversations.id, conversationId), eq(conversations.agentId, agent.id)),
+      columns: { id: true, status: true, rating: true, handoffRequestedAt: true },
     });
-    if (!agent) return c.json({ error: 'Agent not found' }, 404);
+    if (!conv) return c.json({ error: 'Conversation not found' }, 404);
+
+    const msgRows = await db.query.messages.findMany({
+      where: and(eq(messages.conversationId, conv.id), eq(messages.workspaceId, agent.workspaceId)),
+      orderBy: [messages.createdAt],
+      columns: { id: true, role: true, content: true, parts: true, feedback: true, senderName: true, createdAt: true },
+    });
+
+    return c.json({ conversation: conv, messages: msgRows });
+  });
+
+  app.post('/api/widget/:agentId/feedback', widgetActionRateLimit, async (c) => {
+    const resolved =
+      widgetReqContext.get(c.req.raw) ??
+      (await resolveWidgetAgentAndWorkspace(c.req.param('agentId')));
+    if (!resolved) return c.json({ error: 'Agent not found' }, 404);
+    const { agent } = resolved;
+    const parsed = WidgetFeedbackSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Invalid feedback payload' }, 400);
+
+    const convCheck = await assertWidgetConversationOwnership(
+      agent.id,
+      agent.workspaceId,
+      parsed.data.conversationId,
+      parsed.data.conversationToken
+    );
+    if (!convCheck.ok) return c.json({ error: convCheck.error }, convCheck.status);
+
+    if (parsed.data.messageId && parsed.data.feedback) {
+      await db
+        .update(messages)
+        .set({ feedback: parsed.data.feedback })
+        .where(
+          and(
+            eq(messages.id, parsed.data.messageId),
+            eq(messages.conversationId, parsed.data.conversationId),
+            eq(messages.workspaceId, agent.workspaceId)
+          )
+        );
+    }
+
+    if (parsed.data.rating !== undefined) {
+      await db
+        .update(conversations)
+        .set({
+          rating: parsed.data.rating,
+          ratingComment: parsed.data.ratingComment ?? null,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(eq(conversations.id, parsed.data.conversationId), eq(conversations.workspaceId, agent.workspaceId))
+        );
+    }
+
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/widget/:agentId/handoff', widgetActionRateLimit, async (c) => {
+    const resolved =
+      widgetReqContext.get(c.req.raw) ??
+      (await resolveWidgetAgentAndWorkspace(c.req.param('agentId')));
+    if (!resolved) return c.json({ error: 'Agent not found' }, 404);
+    const { agent } = resolved;
+    const parsed = WidgetHandoffSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Invalid handoff payload' }, 400);
+
+    const convCheck = await assertWidgetConversationOwnership(
+      agent.id,
+      agent.workspaceId,
+      parsed.data.conversationId,
+      parsed.data.conversationToken
+    );
+    if (!convCheck.ok) return c.json({ error: convCheck.error }, convCheck.status);
+
+    await db
+      .update(conversations)
+      .set({
+        status: 'handoff_requested',
+        handoffRequestedAt: new Date(),
+        ...(parsed.data.visitorEmail ? { visitorEmail: parsed.data.visitorEmail } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(conversations.id, parsed.data.conversationId));
+
+    if (parsed.data.visitorEmail) {
+      const [ticket] = await db
+        .insert(tickets)
+        .values({
+          workspaceId: agent.workspaceId,
+          agentId: agent.id,
+          conversationId: parsed.data.conversationId,
+          visitorEmail: parsed.data.visitorEmail,
+          subject: 'Human support requested',
+          summary: parsed.data.reason || 'Visitor requested human handoff from chat widget.',
+          priority: 'high',
+        })
+        .returning();
+      if (ticket) {
+        await jobs.enqueueWebhookEvent({
+          workspaceId: agent.workspaceId,
+          agentId: agent.id,
+          event: 'ticket.created',
+          payload: { ticketId: ticket.id, subject: ticket.subject, priority: ticket.priority },
+          allowLoopbackForTest: config.nodeEnv === 'test' && c.req.header('x-test-allow-loopback') === '1',
+        });
+      }
+    }
+
+    return c.json({ ok: true, status: 'handoff_requested' });
+  });
+
+  app.post('/api/widget/:agentId/chat', async (c) => {
+    const resolved =
+      widgetReqContext.get(c.req.raw) ??
+      (await resolveWidgetAgentAndWorkspace(c.req.param('agentId')));
+    if (!resolved) return c.json({ error: 'Agent not found' }, 404);
+    const { agent, workspace } = resolved;
 
     const parsed = WidgetChatRequestSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'Invalid chat payload' }, 400);
+
+    const convCheck = await assertWidgetConversationOwnership(
+      agent.id,
+      agent.workspaceId,
+      parsed.data.conversationId,
+      parsed.data.conversationToken
+    );
+    if (!convCheck.ok) {
+      return c.json({ error: convCheck.error }, convCheck.status);
+    }
+
+    if (!parsed.data.conversationId && !(await auth.isWorkspacePlus(agent.workspaceId))) {
+      const monthStart = new Date();
+      monthStart.setUTCDate(1);
+      monthStart.setUTCHours(0, 0, 0, 0);
+      const [convCount] = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(conversations)
+        .where(
+          and(
+            eq(conversations.workspaceId, agent.workspaceId),
+            gt(conversations.createdAt, monthStart)
+          )
+        );
+      if ((convCount?.count ?? 0) >= FREE_PLAN_LIMITS.maxMonthlyConversations) {
+        return c.json(
+          {
+            error:
+              'This assistant has reached its monthly free conversation limit. Upgrade to Askmink Plus for unlimited conversations.',
+          },
+          429
+        );
+      }
+    }
 
     const accept = c.req.header('accept') ?? '';
     const allowLoopback = config.nodeEnv === 'test' && c.req.header('x-test-allow-loopback') === '1';
@@ -2163,9 +3231,24 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
             agentId: agent.id,
             workspaceId: agent.workspaceId,
             ...parsed.data,
+            requireSignedSession: agent.requireSignedSession,
             allowLoopbackForTest: allowLoopback,
+            prefetchedAgent: agent,
+            prefetchedWorkspace: workspace,
           });
-          await stream.writeSSE({ event: 'meta', data: JSON.stringify({ conversationId: result.conversationId, language: result.language }) });
+          const conversationToken = signConversationToken(
+            result.conversationId,
+            agent.id,
+            agent.workspaceId
+          );
+          await stream.writeSSE({
+            event: 'meta',
+            data: JSON.stringify({
+              conversationId: result.conversationId,
+              conversationToken,
+              language: result.language,
+            }),
+          });
           await stream.writeSSE({ event: 'text', data: JSON.stringify({ text: result.text }) });
           if (result.citations.length > 0) {
             await stream.writeSSE({ event: 'citations', data: JSON.stringify({ citations: result.citations }) });
@@ -2185,10 +3268,19 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
         agentId: agent.id,
         workspaceId: agent.workspaceId,
         ...parsed.data,
+        requireSignedSession: agent.requireSignedSession,
         allowLoopbackForTest: allowLoopback,
+        prefetchedAgent: agent,
+        prefetchedWorkspace: workspace,
       });
+      const conversationToken = signConversationToken(
+        result.conversationId,
+        agent.id,
+        agent.workspaceId
+      );
       return c.json({
         conversationId: result.conversationId,
+        conversationToken,
         messageId: result.messageId,
         language: result.language,
         text: result.text,
@@ -2196,22 +3288,68 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
         cards: result.cards,
       });
     } catch (err) {
+      if (err instanceof SessionAuthRequiredError) {
+        return c.json({ error: err.message }, 401);
+      }
+      if (err instanceof ToolConfirmationError) {
+        return c.json({ error: err.message }, 403);
+      }
       return c.json({ error: (err as Error).message }, 400);
     }
   });
 
   app.get('/api/widget/:agentId/slots', async (c) => {
-    const agent = await db.query.agents.findFirst({ where: eq(agents.id, c.req.param('agentId')) });
-    if (!agent) return c.json({ error: 'Agent not found' }, 404);
+    const resolved =
+      widgetReqContext.get(c.req.raw) ??
+      (await resolveWidgetAgentAndWorkspace(c.req.param('agentId')));
+    if (!resolved) return c.json({ error: 'Agent not found' }, 404);
+    const { agent } = resolved;
     const slots = await getAvailableSlots({ db, agentId: agent.id, daysAhead: 7 });
     return c.json({ slots });
   });
 
-  app.post('/api/widget/:agentId/bookings', async (c) => {
-    const agent = await db.query.agents.findFirst({ where: eq(agents.id, c.req.param('agentId')) });
-    if (!agent) return c.json({ error: 'Agent not found' }, 404);
+  app.post('/api/widget/:agentId/bookings', widgetActionRateLimit, async (c) => {
+    const resolved =
+      widgetReqContext.get(c.req.raw) ??
+      (await resolveWidgetAgentAndWorkspace(c.req.param('agentId')));
+    if (!resolved) return c.json({ error: 'Agent not found' }, 404);
+    const { agent } = resolved;
     const parsed = CreateBookingSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
+
+    const convCheck = await assertWidgetConversationOwnership(
+      agent.id,
+      agent.workspaceId,
+      parsed.data.conversationId,
+      parsed.data.conversationToken
+    );
+    if (!convCheck.ok) {
+      return c.json({ error: convCheck.error }, convCheck.status);
+    }
+
+    if (!parsed.data.conversationId && !(await auth.isWorkspacePlus(agent.workspaceId))) {
+      const monthStart = new Date();
+      monthStart.setUTCDate(1);
+      monthStart.setUTCHours(0, 0, 0, 0);
+      const [convCount] = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(conversations)
+        .where(
+          and(
+            eq(conversations.workspaceId, agent.workspaceId),
+            gt(conversations.createdAt, monthStart)
+          )
+        );
+      if ((convCount?.count ?? 0) >= FREE_PLAN_LIMITS.maxMonthlyConversations) {
+        return c.json(
+          {
+            error:
+              'This assistant has reached its monthly free conversation limit. Upgrade to Askmink Plus for unlimited conversations.',
+          },
+          429
+        );
+      }
+    }
 
     try {
       const booking = await createAtomicBooking(db, {
@@ -2252,16 +3390,17 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
         }),
         jobs.enqueueBookingEmail({
           to: booking.visitorEmail,
-          subject: `Booking confirmed with ${agent.name}`,
+          subject: `Booking confirmed with ${agent.name.replace(/[\r\n]+/g, ' ')}`,
           text: `Your meeting is confirmed for ${booking.startsAt.toISOString()}.`,
           icsContent: ics,
         }),
       ]);
 
+      const icsToken = signIcsToken(booking.id, agent.id);
       return c.json(
         {
           booking,
-          icsDownloadUrl: `/api/widget/${agent.id}/bookings/${booking.id}/ics`,
+          icsDownloadUrl: `/api/widget/${agent.id}/bookings/${booking.id}/ics?token=${icsToken}`,
         },
         201
       );
@@ -2274,10 +3413,30 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
   });
 
   app.get('/api/widget/:agentId/bookings/:bookingId/ics', async (c) => {
-    const agent = await db.query.agents.findFirst({ where: eq(agents.id, c.req.param('agentId')) });
-    if (!agent) return c.json({ error: 'Agent not found' }, 404);
+    const bookingId = c.req.param('bookingId');
+    if (!isUuid(bookingId)) return c.json({ error: 'Booking not found' }, 404);
+
+    const resolved =
+      widgetReqContext.get(c.req.raw) ??
+      (await resolveWidgetAgentAndWorkspace(c.req.param('agentId')));
+    if (!resolved) return c.json({ error: 'Agent not found' }, 404);
+    const { agent } = resolved;
+
+    const token = c.req.query('token');
+    const hasValidToken = verifyIcsToken(token, bookingId, agent.id);
+    if (!hasValidToken) {
+      const authUser = await auth.resolveRequestUser(c);
+      if (!authUser || authUser.workspaceId !== agent.workspaceId) {
+        return c.json({ error: 'Invalid or missing calendar token' }, 403);
+      }
+    }
+
     const booking = await db.query.bookings.findFirst({
-      where: and(eq(bookings.id, c.req.param('bookingId')), eq(bookings.agentId, agent.id)),
+      where: and(
+        eq(bookings.id, bookingId),
+        eq(bookings.agentId, agent.id),
+        eq(bookings.workspaceId, agent.workspaceId)
+      ),
     });
     if (!booking) return c.json({ error: 'Booking not found' }, 404);
 
@@ -2295,18 +3454,69 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.body(ics);
   });
 
-  app.post('/api/widget/:agentId/tickets', async (c) => {
-    const agent = await db.query.agents.findFirst({ where: eq(agents.id, c.req.param('agentId')) });
-    if (!agent) return c.json({ error: 'Agent not found' }, 404);
+  app.post('/api/widget/:agentId/tickets', widgetActionRateLimit, async (c) => {
+    const resolved =
+      widgetReqContext.get(c.req.raw) ??
+      (await resolveWidgetAgentAndWorkspace(c.req.param('agentId')));
+    if (!resolved) return c.json({ error: 'Agent not found' }, 404);
+    const { agent } = resolved;
     const parsed = CreateTicketSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'Validation failed' }, 400);
+
+    const convCheck = await assertWidgetConversationOwnership(
+      agent.id,
+      agent.workspaceId,
+      parsed.data.conversationId,
+      parsed.data.conversationToken
+    );
+    if (!convCheck.ok) {
+      return c.json({ error: convCheck.error }, convCheck.status);
+    }
+
+    if (!parsed.data.conversationId && !(await auth.isWorkspacePlus(agent.workspaceId))) {
+      const monthStart = new Date();
+      monthStart.setUTCDate(1);
+      monthStart.setUTCHours(0, 0, 0, 0);
+      const [convCount] = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(conversations)
+        .where(
+          and(
+            eq(conversations.workspaceId, agent.workspaceId),
+            gt(conversations.createdAt, monthStart)
+          )
+        );
+      if ((convCount?.count ?? 0) >= FREE_PLAN_LIMITS.maxMonthlyConversations) {
+        return c.json(
+          {
+            error:
+              'This assistant has reached its monthly free conversation limit. Upgrade to Askmink Plus for unlimited conversations.',
+          },
+          429
+        );
+      }
+    }
+
+    let ticketConversationId = parsed.data.conversationId ?? null;
+    if (!ticketConversationId) {
+      const [createdConv] = await db
+        .insert(conversations)
+        .values({
+          workspaceId: agent.workspaceId,
+          agentId: agent.id,
+          visitorEmail: parsed.data.visitorEmail,
+          status: 'ticket_open',
+        })
+        .returning({ id: conversations.id });
+      ticketConversationId = createdConv?.id ?? null;
+    }
 
     const [ticket] = await db
       .insert(tickets)
       .values({
         workspaceId: agent.workspaceId,
         agentId: agent.id,
-        conversationId: parsed.data.conversationId ?? null,
+        conversationId: ticketConversationId,
         visitorEmail: parsed.data.visitorEmail,
         subject: parsed.data.subject,
         summary: parsed.data.summary,
@@ -2331,18 +3541,69 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({ ticket }, 201);
   });
 
-  app.post('/api/widget/:agentId/leads', async (c) => {
-    const agent = await db.query.agents.findFirst({ where: eq(agents.id, c.req.param('agentId')) });
-    if (!agent) return c.json({ error: 'Agent not found' }, 404);
+  app.post('/api/widget/:agentId/leads', widgetActionRateLimit, async (c) => {
+    const resolved =
+      widgetReqContext.get(c.req.raw) ??
+      (await resolveWidgetAgentAndWorkspace(c.req.param('agentId')));
+    if (!resolved) return c.json({ error: 'Agent not found' }, 404);
+    const { agent } = resolved;
     const parsed = CreateLeadSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'Validation failed' }, 400);
+
+    const convCheck = await assertWidgetConversationOwnership(
+      agent.id,
+      agent.workspaceId,
+      parsed.data.conversationId,
+      parsed.data.conversationToken
+    );
+    if (!convCheck.ok) {
+      return c.json({ error: convCheck.error }, convCheck.status);
+    }
+
+    if (!parsed.data.conversationId && !(await auth.isWorkspacePlus(agent.workspaceId))) {
+      const monthStart = new Date();
+      monthStart.setUTCDate(1);
+      monthStart.setUTCHours(0, 0, 0, 0);
+      const [convCount] = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(conversations)
+        .where(
+          and(
+            eq(conversations.workspaceId, agent.workspaceId),
+            gt(conversations.createdAt, monthStart)
+          )
+        );
+      if ((convCount?.count ?? 0) >= FREE_PLAN_LIMITS.maxMonthlyConversations) {
+        return c.json(
+          {
+            error:
+              'This assistant has reached its monthly free conversation limit. Upgrade to Askmink Plus for unlimited conversations.',
+          },
+          429
+        );
+      }
+    }
+
+    let leadConversationId = parsed.data.conversationId ?? null;
+    if (!leadConversationId) {
+      const [createdConv] = await db
+        .insert(conversations)
+        .values({
+          workspaceId: agent.workspaceId,
+          agentId: agent.id,
+          visitorEmail: parsed.data.email,
+          status: 'lead_booked',
+        })
+        .returning({ id: conversations.id });
+      leadConversationId = createdConv?.id ?? null;
+    }
 
     const [lead] = await db
       .insert(leads)
       .values({
         workspaceId: agent.workspaceId,
         agentId: agent.id,
-        conversationId: parsed.data.conversationId ?? null,
+        conversationId: leadConversationId,
         name: parsed.data.name,
         email: parsed.data.email,
         interest: parsed.data.interest,
@@ -2360,4 +3621,146 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
 
     return c.json({ lead }, 201);
   });
+
+  // =========================================================================
+  // Headless API v1 + OpenAPI 3.1 + Remote MCP Server (Bearer amk_...)
+  // =========================================================================
+  app.get('/api/openapi.json', (c) => {
+    return c.json({
+      openapi: '3.1.0',
+      info: {
+        title: 'Askmink Headless API',
+        version: '0.1.0',
+        description: 'Programmatic API & MCP Server for Askmink AI Sales and Support Agents.',
+      },
+      servers: [{ url: config.appUrl }],
+      components: {
+        securitySchemes: {
+          bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'amk_...' },
+        },
+      },
+      security: [{ bearerAuth: [] }],
+      paths: {
+        '/api/v1/agents': { get: { summary: 'List workspace agents' } },
+        '/api/v1/agents/{agentId}/chat': { post: { summary: 'Run a chat turn with an agent' } },
+        '/api/v1/agents/{agentId}/knowledge/debug': { post: { summary: 'Debug hybrid RAG retrieval' } },
+        '/api/v1/agents/{agentId}/leads': { get: { summary: 'List captured leads' } },
+        '/api/v1/agents/{agentId}/tickets': { get: { summary: 'List support tickets' } },
+        '/api/v1/agents/{agentId}/conversations': { get: { summary: 'List conversations' } },
+        '/api/mcp': { post: { summary: 'Model Context Protocol (JSON-RPC 2.0) endpoint' } },
+      },
+    });
+  });
+
+  const v1 = new Hono<{ Variables: { apiKey: { keyId: string; workspaceId: string; scopes: string[] } } }>();
+  v1.use('*', async (c, next) => {
+    const resolved = await auth.resolveApiKey(c);
+    if (!resolved) return c.json({ error: 'Unauthorized: Bearer amk_... API key required' }, 401);
+    c.set('apiKey', resolved);
+    return next();
+  });
+
+  v1.get('/agents', async (c) => {
+    const { workspaceId, scopes } = c.get('apiKey');
+    if (!scopes.includes('read')) return c.json({ error: 'Missing read scope' }, 403);
+    const items = await db.query.agents.findMany({
+      where: eq(agents.workspaceId, workspaceId),
+      columns: { widgetJwtSecretEncrypted: false },
+    });
+    return c.json({ items });
+  });
+
+  v1.post('/agents/:agentId/chat', async (c) => {
+    const { workspaceId, scopes } = c.get('apiKey');
+    if (!scopes.includes('chat')) return c.json({ error: 'Missing chat scope' }, 403);
+    const agentId = c.req.param('agentId');
+    if (!isUuid(agentId)) return c.json({ error: 'Agent not found' }, 404);
+    const agent = await db.query.agents.findFirst({
+      where: and(eq(agents.id, agentId), eq(agents.workspaceId, workspaceId)),
+    });
+    if (!agent) return c.json({ error: 'Agent not found' }, 404);
+    const parsed = WidgetChatRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Invalid chat payload' }, 400);
+    const result = await orchestrator.runChatTurn({
+      agentId: agent.id,
+      workspaceId,
+      ...parsed.data,
+      requireSignedSession: false,
+      prefetchedAgent: agent,
+    });
+    return c.json({
+      conversationId: result.conversationId,
+      messageId: result.messageId,
+      language: result.language,
+      text: result.text,
+      citations: result.citations,
+      cards: result.cards,
+    });
+  });
+
+  v1.post('/agents/:agentId/knowledge/debug', async (c) => {
+    const { workspaceId, scopes } = c.get('apiKey');
+    if (!scopes.includes('read')) return c.json({ error: 'Missing read scope' }, 403);
+    const agentId = c.req.param('agentId');
+    if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const parsed = DebugKnowledgeSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Validation failed' }, 400);
+    const embeddingCreds = await jobs.resolveEmbeddingCredentials(agentId);
+    const chunks = await hybridSearchKnowledge({
+      pool,
+      workspaceId,
+      agentId,
+      query: parsed.data.query,
+      embeddingCreds,
+      config,
+      topK: parsed.data.limit,
+    });
+    return c.json({ query: parsed.data.query, chunks });
+  });
+
+  v1.get('/agents/:agentId/leads', async (c) => {
+    const { workspaceId, scopes } = c.get('apiKey');
+    if (!scopes.includes('read')) return c.json({ error: 'Missing read scope' }, 403);
+    const agentId = c.req.param('agentId');
+    if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const items = await db.query.leads.findMany({
+      where: and(eq(leads.agentId, agentId), eq(leads.workspaceId, workspaceId)),
+      orderBy: [desc(leads.createdAt)],
+      limit: 200,
+    });
+    return c.json({ items });
+  });
+
+  v1.get('/agents/:agentId/tickets', async (c) => {
+    const { workspaceId, scopes } = c.get('apiKey');
+    if (!scopes.includes('read')) return c.json({ error: 'Missing read scope' }, 403);
+    const agentId = c.req.param('agentId');
+    if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const items = await db.query.tickets.findMany({
+      where: and(eq(tickets.agentId, agentId), eq(tickets.workspaceId, workspaceId)),
+      orderBy: [desc(tickets.createdAt)],
+      limit: 200,
+    });
+    return c.json({ items });
+  });
+
+  v1.get('/agents/:agentId/conversations', async (c) => {
+    const { workspaceId, scopes } = c.get('apiKey');
+    if (!scopes.includes('read')) return c.json({ error: 'Missing read scope' }, 403);
+    const agentId = c.req.param('agentId');
+    if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const items = await db.query.conversations.findMany({
+      where: and(eq(conversations.agentId, agentId), eq(conversations.workspaceId, workspaceId)),
+      orderBy: [desc(conversations.updatedAt)],
+      limit: 100,
+    });
+    return c.json({ items });
+  });
+
+  app.route('/api/v1', v1);
+
+  app.post('/api/mcp', (c) => handleMcpJsonRpc(c, { db, pool, config, auth, jobs, orchestrator }));
+  app.get('/api/mcp', (c) =>
+    c.json({ name: 'askmink-mcp', transport: 'streamable-http', endpoint: `${config.appUrl}/api/mcp` })
+  );
 }

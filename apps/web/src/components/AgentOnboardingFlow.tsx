@@ -21,6 +21,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 
 interface AgentOnboardingFlowProps {
@@ -263,6 +264,7 @@ export function AgentOnboardingFlow({
           disabled={creating}
           className={cn(mode === 'first-agent' && 'w-full')}
         >
+          {creating && <Spinner size="xs" decorative />}
           <span>
             {creating
               ? t.wizardCreating

@@ -1,24 +1,9 @@
-import { createContext, useContext, useEffect, type ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { ClerkProvider, useAuth, useClerk } from '@clerk/clerk-react';
 import { setAuthTokenProvider } from '@/lib/api';
+import { CloudAuthContext } from '@/lib/cloud-auth';
 
-export interface CloudAuthContextValue {
-  enabled: boolean;
-  isLoaded: boolean;
-  isSignedIn: boolean;
-  signOut: () => Promise<void>;
-}
-
-const CloudAuthContext = createContext<CloudAuthContextValue>({
-  enabled: false,
-  isLoaded: true,
-  isSignedIn: false,
-  signOut: async () => undefined,
-});
-
-export function useCloudAuth(): CloudAuthContextValue {
-  return useContext(CloudAuthContext);
-}
+export { useCloudAuth, type CloudAuthContextValue } from '@/lib/cloud-auth';
 
 function ClerkAuthSync({ children }: { children: ReactNode }) {
   const { isLoaded, isSignedIn, getToken } = useAuth();

@@ -6,8 +6,16 @@ Open-core, self-hostable embedded AI agent for **Sales** and **Technical Support
 
 ## Quickstart (`docker compose up`)
 
-1. Copy `.env.example` to `.env` and set strong random 64-char hex values for `ENCRYPTION_KEY` and `SESSION_SECRET` (or run the setup script below).
-2. Configure your Vercel AI Gateway token & default models:
+### One-command Quickstart (auto-generates secrets)
+
+```bash
+chmod +x scripts/quickstart.sh && ./scripts/quickstart.sh
+```
+
+### Manual Quickstart
+
+1. Copy `.env.example` to `.env` and set strong random 64-char hex values for `ENCRYPTION_KEY` and `SESSION_SECRET` (or run `./scripts/quickstart.sh`).
+2. Configure your Vercel AI Gateway token & default models (optional, BYOK keys can also be added in the UI):
    ```bash
    ./scripts/configure-ai-gateway.sh
    ```
@@ -16,6 +24,17 @@ Open-core, self-hostable embedded AI agent for **Sales** and **Technical Support
    docker compose up --build -d
    ```
    Migrations run automatically on server boot. Verify with `curl http://127.0.0.1:3000/health`.
+
+## Headless API & Remote MCP Server
+
+- Generate a Workspace API key (`amk_...`) in **Account Settings → Headless API Keys & MCP Server**.
+- **OpenAPI 3.1 Spec**: `GET /api/openapi.json`
+- **Headless REST API**: `/api/v1/agents`, `/api/v1/agents/:id/chat`, `/api/v1/agents/:id/knowledge/debug`, `/api/v1/agents/:id/leads`, `/api/v1/agents/:id/tickets`, `/api/v1/agents/:id/conversations` (`Authorization: Bearer amk_...`)
+- **MCP Server (Streamable HTTP)**: `POST /api/mcp` (`Authorization: Bearer amk_...`)
+
+## Admin Recovery (Self-Hosted)
+
+If a self-hosted owner loses their password, set `ADMIN_RECOVERY_PASSWORD` (min 8 chars) in `.env`, restart the container, log in with that temporary password, change the password in **Profile**, and remove `ADMIN_RECOVERY_PASSWORD` from `.env`.
 
 ## Local Development (`pnpm`)
 

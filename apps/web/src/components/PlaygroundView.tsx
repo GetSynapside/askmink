@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Bot,
@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
+import { Spinner } from '@/components/ui/spinner';
 
 interface PlaygroundViewProps {
   agent: any;
@@ -376,6 +377,90 @@ function PlaygroundCardItem({
   );
 }
 
+const PlaygroundMessageItem = memo(function PlaygroundMessageItem({
+  m,
+  primaryColor,
+  ui,
+  t,
+  loading,
+  onConfirmCard,
+}: {
+  m: any;
+  primaryColor: string;
+  ui: { confirmExecute: string };
+  t?: Record<string, string>;
+  loading: boolean;
+  onConfirmCard: (card: any) => void;
+}) {
+  const citations = useMemo(() => dedupeCitations(m.citations), [m.citations]);
+  const cards = useMemo(() => dedupeCards(m.cards), [m.cards]);
+
+  return (
+    <div className={cn('flex items-start gap-2.5', m.role === 'user' ? 'justify-end' : 'justify-start')}>
+      {m.role !== 'user' && (
+        <span
+          className="size-7 rounded-lg text-white flex items-center justify-center shrink-0 mt-0.5 shadow-2xs"
+          style={{ backgroundColor: primaryColor || '#2563EB' }}
+          aria-hidden="true"
+        >
+          <Bot className="size-3.5" />
+        </span>
+      )}
+
+      <div
+        className={cn(
+          'max-w-[82%] rounded-2xl px-4 py-3 text-sm leading-relaxed',
+          m.role === 'user'
+            ? 'bg-primary text-primary-foreground rounded-tr-sm'
+            : 'bg-card border border-border text-foreground shadow-2xs rounded-tl-sm'
+        )}
+      >
+        {m.role === 'user' ? (
+          <div className="whitespace-pre-wrap break-words">{m.text}</div>
+        ) : (
+          <SafeMarkdown content={m.text} />
+        )}
+
+        {citations.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap gap-1.5">
+            {citations.map((c: any, idx: number) => {
+              const label = `[${c.index ?? idx + 1}] ${c.title}`;
+              return isSafeHttpUrl(c.url) ? (
+                <a
+                  key={c.sourceId || idx}
+                  href={c.url.trim()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={cn(badgeVariants({ variant: 'info' }), 'hover:opacity-90 transition')}
+                >
+                  <FileText className="size-3" aria-hidden="true" />
+                  <span>{label}</span>
+                </a>
+              ) : (
+                <Badge key={c.sourceId || idx} variant="info">
+                  <FileText className="size-3" aria-hidden="true" />
+                  <span>{label}</span>
+                </Badge>
+              );
+            })}
+          </div>
+        )}
+
+        {cards.map((card: any, idx: number) => (
+          <PlaygroundCardItem
+            key={`${card.type}-${card.productId || card.ticketId || card.bookingId || idx}`}
+            card={card}
+            ui={ui}
+            t={t}
+            loading={loading}
+            onConfirm={onConfirmCard}
+          />
+        ))}
+      </div>
+    </div>
+  );
+});
+
 export function PlaygroundView({ agent, lang = 'en', t }: PlaygroundViewProps) {
   const ui = COPY[lang] || COPY.en;
   const language: SupportedLanguage = (agent.defaultLanguage as SupportedLanguage) || lang || 'en';
@@ -431,6 +516,12 @@ export function PlaygroundView({ agent, lang = 'en', t }: PlaygroundViewProps) {
     }
   }
 
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const handleConfirmCard = useCallback((c: any) => {
+    void sendRef.current(`Confirm ${c.toolName}`, c.toolCallId);
+  }, []);
+
   function handleReset() {
     setMessages([]);
     setConversationId(undefined);
@@ -442,7 +533,7 @@ export function PlaygroundView({ agent, lang = 'en', t }: PlaygroundViewProps) {
   const toolCalls = lastTrace?.toolCalls ?? [];
 
   return (
-    <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+    <div className="page-enter flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
       {/* Left: Interactive Chat + Generative UI */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-background">
         {/* Studio Toolbar */}
@@ -516,77 +607,15 @@ export function PlaygroundView({ agent, lang = 'en', t }: PlaygroundViewProps) {
             )}
 
             {messages.map((m, i) => (
-              <div
+              <PlaygroundMessageItem
                 key={i}
-                className={cn(
-                  'flex items-start gap-2.5',
-                  m.role === 'user' ? 'justify-end' : 'justify-start'
-                )}
-              >
-                {m.role !== 'user' && (
-                  <span
-                    className="size-7 rounded-lg text-white flex items-center justify-center shrink-0 mt-0.5 shadow-2xs"
-                    style={{ backgroundColor: agent.primaryColor || '#2563EB' }}
-                    aria-hidden="true"
-                  >
-                    <Bot className="size-3.5" />
-                  </span>
-                )}
-
-                <div
-                  className={cn(
-                    'max-w-[82%] rounded-2xl px-4 py-3 text-sm leading-relaxed',
-                    m.role === 'user'
-                      ? 'bg-primary text-primary-foreground rounded-tr-sm'
-                      : 'bg-card border border-border text-foreground shadow-2xs rounded-tl-sm'
-                  )}
-                >
-                  {m.role === 'user' ? (
-                    <div className="whitespace-pre-wrap break-words">{m.text}</div>
-                  ) : (
-                    <SafeMarkdown content={m.text} />
-                  )}
-
-                  {dedupeCitations(m.citations).length > 0 && (
-                    <div className="mt-2.5 flex flex-wrap gap-1.5">
-                      {dedupeCitations(m.citations).map((c: any, idx: number) => {
-                        const label = `[${c.index ?? idx + 1}] ${c.title}`;
-                        return isSafeHttpUrl(c.url) ? (
-                          <a
-                            key={c.sourceId || idx}
-                            href={c.url.trim()}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className={cn(
-                              badgeVariants({ variant: 'info' }),
-                              'hover:opacity-90 transition'
-                            )}
-                          >
-                            <FileText className="size-3" aria-hidden="true" />
-                            <span>{label}</span>
-                          </a>
-                        ) : (
-                          <Badge key={c.sourceId || idx} variant="info">
-                            <FileText className="size-3" aria-hidden="true" />
-                            <span>{label}</span>
-                          </Badge>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {dedupeCards(m.cards).map((card: any, idx: number) => (
-                    <PlaygroundCardItem
-                      key={`${card.type}-${card.productId || card.ticketId || card.bookingId || idx}`}
-                      card={card}
-                      ui={ui}
-                      t={t}
-                      loading={loading}
-                      onConfirm={(c) => send(`Confirm ${c.toolName}`, c.toolCallId)}
-                    />
-                  ))}
-                </div>
-              </div>
+                m={m}
+                primaryColor={agent.primaryColor || '#2563EB'}
+                ui={ui}
+                t={t}
+                loading={loading}
+                onConfirmCard={handleConfirmCard}
+              />
             ))}
 
             {loading && (
@@ -599,10 +628,7 @@ export function PlaygroundView({ agent, lang = 'en', t }: PlaygroundViewProps) {
                   <Bot className="size-3.5" />
                 </span>
                 <div className="rounded-2xl rounded-tl-sm px-4 py-3 bg-card border border-border text-xs text-muted-foreground inline-flex items-center gap-2 shadow-2xs">
-                  <span
-                    className="size-2 rounded-full bg-blue-600 animate-pulse"
-                    aria-hidden="true"
-                  />
+                  <Spinner size="xs" decorative className="text-blue-600" />
                   <span>{t?.widgetThinking || ui.thinking}</span>
                 </div>
               </div>

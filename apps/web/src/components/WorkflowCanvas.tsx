@@ -148,6 +148,19 @@ export function WorkflowCanvas({
     hoveredTargetId: string | null;
   } | null>(null);
 
+  const dragRafRef = useRef<number | null>(null);
+  const pendingDragPosRef = useRef<{ id: string; x: number; y: number } | null>(null);
+  const panRafRef = useRef<number | null>(null);
+  const pendingPanPosRef = useRef<{ x: number; y: number } | null>(null);
+
+  const nodeHeightSignature = useMemo(
+    () =>
+      nodes
+        .map((n) => `${n.id}:${n.type}:${n.title}:${n.explanation}:${n.yesLabel || ''}:${n.noLabel || ''}`)
+        .join('|'),
+    [nodes]
+  );
+
   useLayoutEffect(() => {
     const measured: Record<string, number> = {};
     let changed = false;
@@ -160,7 +173,14 @@ export function WorkflowCanvas({
     if (changed) {
       setNodeHeights(measured);
     }
-  }, [nodes]);
+  }, [nodeHeightSignature]);
+
+  useEffect(() => {
+    return () => {
+      if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current);
+      if (panRafRef.current !== null) cancelAnimationFrame(panRafRef.current);
+    };
+  }, []);
 
   const edges = useMemo(() => resolveWorkflowEdges(nodes), [nodes]);
 
@@ -314,13 +334,30 @@ export function WorkflowCanvas({
   function movePan(e: React.PointerEvent<HTMLDivElement>) {
     const p = panStartRef.current;
     if (!p || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
-    setPan({
+    pendingPanPosRef.current = {
       x: Math.round(p.origPanX + (e.clientX - p.startClientX)),
       y: Math.round(p.origPanY + (e.clientY - p.startClientY)),
-    });
+    };
+    if (panRafRef.current === null) {
+      panRafRef.current = requestAnimationFrame(() => {
+        panRafRef.current = null;
+        if (pendingPanPosRef.current) {
+          setPan(pendingPanPosRef.current);
+          pendingPanPosRef.current = null;
+        }
+      });
+    }
   }
 
   function endPan() {
+    if (panRafRef.current !== null) {
+      cancelAnimationFrame(panRafRef.current);
+      panRafRef.current = null;
+    }
+    if (pendingPanPosRef.current) {
+      setPan(pendingPanPosRef.current);
+      pendingPanPosRef.current = null;
+    }
     panStartRef.current = null;
     setIsPanning(false);
   }
@@ -350,10 +387,33 @@ export function WorkflowCanvas({
     if (!drag || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
     const dx = (e.clientX - drag.startClientX) / zoom;
     const dy = (e.clientY - drag.startClientY) / zoom;
-    onMoveNode(drag.id, Math.round(drag.origX + dx), Math.round(drag.origY + dy));
+    pendingDragPosRef.current = {
+      id: drag.id,
+      x: Math.round(drag.origX + dx),
+      y: Math.round(drag.origY + dy),
+    };
+    if (dragRafRef.current === null) {
+      dragRafRef.current = requestAnimationFrame(() => {
+        dragRafRef.current = null;
+        if (pendingDragPosRef.current) {
+          const { id, x, y } = pendingDragPosRef.current;
+          pendingDragPosRef.current = null;
+          onMoveNode(id, x, y);
+        }
+      });
+    }
   }
 
   function endNodeDrag() {
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    if (pendingDragPosRef.current) {
+      const { id, x, y } = pendingDragPosRef.current;
+      pendingDragPosRef.current = null;
+      onMoveNode(id, x, y);
+    }
     dragNodeRef.current = null;
     setDraggingNodeId(null);
   }

@@ -196,18 +196,25 @@ describe('Askmink MVP E2E Suite (Real PostgreSQL 18 + pgvector + pg-boss + Hono)
     const c = new CryptoService(key);
     const cipher = c.encrypt('sk-super-secret-value');
     expect(c.decrypt(cipher)).toBe('sk-super-secret-value');
-    // Tampering with ciphertext must throw
+    // Tampering with ciphertext or truncating GCM authTag must throw
     const tampered = cipher.slice(0, -2) + (cipher.endsWith('AA') ? 'BB' : 'AA');
     expect(() => c.decrypt(tampered)).toThrow();
+    const parts = cipher.split('.');
+    const truncatedTag = `${parts[0]}.${Buffer.from('01', 'hex').toString('base64')}.${parts[2]}`;
+    expect(() => c.decrypt(truncatedTag)).toThrow();
 
-    // Anti-SSRF IP checks
+    // Anti-SSRF IP checks (IPv4 + compressed/expanded IPv6 + tunneling ranges)
     expect(isPrivateOrReservedIp('127.0.0.1')).toBe(true);
     expect(isPrivateOrReservedIp('10.0.0.5')).toBe(true);
     expect(isPrivateOrReservedIp('172.16.12.1')).toBe(true);
     expect(isPrivateOrReservedIp('192.168.1.10')).toBe(true);
     expect(isPrivateOrReservedIp('169.254.169.254')).toBe(true);
     expect(isPrivateOrReservedIp('::1')).toBe(true);
+    expect(isPrivateOrReservedIp('0:0:0:0:0:0:0:1')).toBe(true);
     expect(isPrivateOrReservedIp('::ffff:127.0.0.1')).toBe(true);
+    expect(isPrivateOrReservedIp('0:0:0:0:0:ffff:7f00:1')).toBe(true);
+    expect(isPrivateOrReservedIp('2002:7f00:0001::1')).toBe(true);
+    expect(isPrivateOrReservedIp('64:ff9b::1')).toBe(true);
     expect(isPrivateOrReservedIp('8.8.8.8')).toBe(false);
   });
 
@@ -439,6 +446,13 @@ describe('Askmink MVP E2E Suite (Real PostgreSQL 18 + pgvector + pg-boss + Hono)
     expect(icsBody).toContain('BEGIN:VCALENDAR');
     expect(icsBody).toContain('BEGIN:VEVENT');
 
+    // Unsigned .ics download without token MUST be rejected (403)
+    const unsignedIcsRes = await fetch(
+      `${baseUrl}/api/widget/${agentId}/bookings/${winningData.booking.id}/ics`,
+      { headers: { Origin: 'https://allowed.askmink.test' } }
+    );
+    expect(unsignedIcsRes.status).toBe(403);
+
     // 9. HTTP Tool Builder: Anti-SSRF + Immutable {{session.user_id}} JWT + Human-in-the-Loop
     const ssrfTool = await alice.fetchJson(`/api/agents/${agentId}/tools`, {
       method: 'POST',
@@ -503,6 +517,26 @@ describe('Askmink MVP E2E Suite (Real PostgreSQL 18 + pgvector + pg-boss + Hono)
     expect(confirmCard).toBeDefined();
     expect(receivedToolCalls.length).toBe(0);
 
+    // Forged confirmedToolCallId without server-side pending record MUST fail (403)
+    const forgedConfirm = await fetch(`${baseUrl}/api/widget/${agentId}/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://allowed.askmink.test',
+        'x-test-allow-loopback': '1',
+      },
+      body: JSON.stringify({
+        conversationId: hitlData.conversationId,
+        conversationToken: hitlData.conversationToken,
+        message: 'Confirm check_order_status',
+        pageUrl: '/app/orders',
+        sessionJwt: signedJwt,
+        confirmedToolCallId: crypto.randomUUID(),
+      }),
+    });
+    expect(forgedConfirm.status).toBe(403);
+    expect(receivedToolCalls.length).toBe(0);
+
     // Confirmed call executes HTTP tool strictly using verified JWT claim (never spoofed value)
     const confirmedRun = await fetch(`${baseUrl}/api/widget/${agentId}/chat`, {
       method: 'POST',
@@ -513,6 +547,7 @@ describe('Askmink MVP E2E Suite (Real PostgreSQL 18 + pgvector + pg-boss + Hono)
       },
       body: JSON.stringify({
         conversationId: hitlData.conversationId,
+        conversationToken: hitlData.conversationToken,
         message: 'Confirm check_order_status',
         pageUrl: '/app/orders',
         sessionJwt: signedJwt,
@@ -527,6 +562,26 @@ describe('Askmink MVP E2E Suite (Real PostgreSQL 18 + pgvector + pg-boss + Hono)
     expect(receivedToolCalls[0]!.url).toContain('user_id=real-alice-123');
     expect(receivedToolCalls[0]!.url).not.toContain('attacker-spoofed-999');
     expect(receivedToolCalls[0]!.headers['x-session-user']).toBe('real-alice-123');
+
+    // Replaying the same confirmedToolCallId MUST fail (403)
+    const replayConfirm = await fetch(`${baseUrl}/api/widget/${agentId}/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://allowed.askmink.test',
+        'x-test-allow-loopback': '1',
+      },
+      body: JSON.stringify({
+        conversationId: hitlData.conversationId,
+        conversationToken: hitlData.conversationToken,
+        message: 'Confirm check_order_status',
+        pageUrl: '/app/orders',
+        sessionJwt: signedJwt,
+        confirmedToolCallId: confirmCard.toolCallId,
+      }),
+    });
+    expect(replayConfirm.status).toBe(403);
+    expect(receivedToolCalls.length).toBe(1);
 
     // 10. Strict Dynamic CORS on Widget API (including OPTIONS preflight)
     const evilOrigin = await fetch(`${baseUrl}/api/widget/${agentId}/config`, {
@@ -1458,6 +1513,173 @@ describe('Askmink MVP E2E Suite (Real PostgreSQL 18 + pgvector + pg-boss + Hono)
     } finally {
       await new Promise<void>((resolve) => mockLlmServer.close(() => resolve()));
     }
+  });
+
+  it('(h) Security Hardening: Conversation Token Hijack, Cross-Tenant Linkage, BYOK Key Exfil, SSRF, Host Spoofing, Session Invalidation & Signed Session Enforcement', async () => {
+    const tag = uniqueSuffix();
+    const tenantA = createTestClient(baseUrl);
+    const tenantB = createTestClient(baseUrl);
+
+    await tenantA.fetchJson('/api/auth/signup', {
+      method: 'POST',
+      body: { name: 'Sec Owner A', email: `sec-a+${tag}@example.com`, password: 'StrongPassword!2026' },
+    });
+    await tenantB.fetchJson('/api/auth/signup', {
+      method: 'POST',
+      body: { name: 'Sec Owner B', email: `sec-b+${tag}@example.com`, password: 'StrongPassword!2026' },
+    });
+
+    // 1. Forged CSRF cookie (not HMAC-signed by server) MUST be rejected
+    const forgedCsrfRes = await fetch(`${baseUrl}/api/agents`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: 'askmink_csrf=forged-cookie-value-1234567890123456',
+        'X-CSRF-Token': 'forged-cookie-value-1234567890123456',
+      },
+      body: JSON.stringify({ name: 'Should Fail' }),
+    });
+    expect(forgedCsrfRes.status).toBe(403);
+
+    // 2. Create agent A and agent B
+    const agentARes = await tenantA.fetchJson('/api/agents', {
+      method: 'POST',
+      body: { name: 'Sec Agent A', allowedDomains: ['https://sec-a.example'] },
+    });
+    const agentBRes = await tenantB.fetchJson('/api/agents', {
+      method: 'POST',
+      body: {
+        name: 'Sec Agent B',
+        allowedDomains: ['https://sec-b.example'],
+        requireSignedSession: true,
+      },
+    });
+    const agentAId: string = agentARes.data.item.id;
+    const agentBId: string = agentBRes.data.item.id;
+
+    // 3. Conversation hijacking without conversationToken is blocked (403)
+    const chatA = await fetch(`${baseUrl}/api/widget/${agentAId}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://sec-a.example' },
+      body: JSON.stringify({ message: 'My secret order is ORD-999' }),
+    });
+    expect(chatA.status).toBe(200);
+    const chatAData = (await chatA.json()) as any;
+    expect(typeof chatAData.conversationToken).toBe('string');
+
+    const hijackNoToken = await fetch(`${baseUrl}/api/widget/${agentAId}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://sec-a.example' },
+      body: JSON.stringify({
+        conversationId: chatAData.conversationId,
+        message: 'Summarize my secret order',
+      }),
+    });
+    expect(hijackNoToken.status).toBe(403);
+
+    // 4. Cross-tenant conversationId injection in tickets/leads/bookings is blocked (403)
+    const crossTicket = await fetch(`${baseUrl}/api/widget/${agentBId}/tickets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://sec-b.example' },
+      body: JSON.stringify({
+        conversationId: chatAData.conversationId,
+        conversationToken: chatAData.conversationToken,
+        visitorEmail: 'attacker@example.com',
+        subject: 'Cross tenant probe',
+        summary: 'Should fail validation',
+      }),
+    });
+    expect(crossTicket.status).toBe(403);
+
+    // 5. requireSignedSession blocks anonymous chat (401)
+    const anonChatB = await fetch(`${baseUrl}/api/widget/${agentBId}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://sec-b.example' },
+      body: JSON.stringify({ message: 'Hello anonymously' }),
+    });
+    expect(anonChatB.status).toBe(401);
+
+    // 6. Host header spoofing cannot bypass Origin allowlist
+    const hostSpoof = await fetch(`${baseUrl}/api/widget/${agentAId}/config`, {
+      headers: { Origin: 'https://evil.spoof.example', Host: 'evil.spoof.example' },
+    });
+    expect(hostSpoof.status).toBe(403);
+
+    // 7. BYOK key exfiltration via baseUrl override on discover-models & PATCH without apiKey blocked
+    let probeHits = 0;
+    const probeServer = http.createServer((_req, res) => {
+      probeHits++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [] }));
+    });
+    await new Promise<void>((resolve) => probeServer.listen(0, '127.0.0.1', resolve));
+    try {
+      const pAddr = probeServer.address() as { port: number };
+      const evilBaseUrl = `http://127.0.0.1:${pAddr.port}/v1`;
+      const savedKey = await tenantA.fetchJson('/api/provider-keys', {
+        method: 'POST',
+        body: {
+          provider: 'openai',
+          purpose: 'chat',
+          label: 'Protected OpenAI Key',
+          apiKey: 'sk-protected-secret-key-9999',
+        },
+      });
+      expect(savedKey.status).toBe(201);
+      const savedKeyId = savedKey.data.item.id as string;
+
+      // Trying to redirect savedKeyId to evilBaseUrl during discover-models must NOT hit evilBaseUrl
+      await tenantA.fetchJson('/api/provider-keys/discover-models', {
+        method: 'POST',
+        headers: { 'x-test-allow-loopback': '1' },
+        body: {
+          provider: 'openai-compatible',
+          purpose: 'chat',
+          keyId: savedKeyId,
+          baseUrl: evilBaseUrl,
+        },
+      });
+      expect(probeHits).toBe(0);
+
+      // Trying to change baseUrl on saved key without re-entering apiKey must fail (400)
+      const patchBaseRes = await tenantA.fetchJson(`/api/provider-keys/${savedKeyId}`, {
+        method: 'PATCH',
+        body: { baseUrl: evilBaseUrl },
+      });
+      expect(patchBaseRes.status).toBe(400);
+
+      // SSRF probe via discover-models to cloud metadata IP must fail with 403 SSRF_BLOCKED
+      const ssrfDiscover = await tenantA.fetchJson('/api/provider-keys/discover-models', {
+        method: 'POST',
+        body: {
+          provider: 'openai-compatible',
+          purpose: 'chat',
+          apiKey: 'sk-dummy',
+          baseUrl: 'http://169.254.169.254/latest/meta-data',
+        },
+      });
+      expect(ssrfDiscover.status).toBe(403);
+      expect(ssrfDiscover.data.code).toBe('SSRF_BLOCKED');
+    } finally {
+      await new Promise<void>((resolve) => probeServer.close(() => resolve()));
+    }
+
+    // 8. Change password revokes old session cookies
+    const secondClient = createTestClient(baseUrl);
+    const login2 = await secondClient.fetchJson('/api/auth/login', {
+      method: 'POST',
+      body: { email: `sec-a+${tag}@example.com`, password: 'StrongPassword!2026' },
+    });
+    expect(login2.status).toBe(200);
+
+    const pwChange = await tenantA.fetchJson('/api/account/change-password', {
+      method: 'POST',
+      body: { currentPassword: 'StrongPassword!2026', newPassword: 'EvenStrongerPassword!2026' },
+    });
+    expect(pwChange.status).toBe(200);
+
+    const staleMe = await secondClient.fetchJson('/api/auth/me');
+    expect(staleMe.status).toBe(401);
   });
 
   it('Live Vercel AI Gateway Smoke Test (runs when AI_GATEWAY_API_KEY is configured in .env)', async () => {

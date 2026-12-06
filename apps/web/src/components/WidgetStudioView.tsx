@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Code2,
@@ -32,6 +32,7 @@ import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
+import { Spinner } from '@/components/ui/spinner';
 
 interface WidgetStudioViewProps {
   agent: any;
@@ -164,6 +165,47 @@ function readLocalPrefs(agentId: string, lang: SupportedLanguage): LocalWidgetPr
   };
 }
 
+function buildInitialPrefs(agent: any, lang: SupportedLanguage): LocalWidgetPrefs {
+  const serverCfg = agent?.widgetConfig || {};
+  const local = readLocalPrefs(agent.id, lang);
+  return {
+    position: serverCfg.position || local.position,
+    theme: serverCfg.theme || local.theme,
+    launcherStyle: serverCfg.launcherStyle || local.launcherStyle,
+    launcherLabel:
+      typeof serverCfg.launcherLabel === 'string' && serverCfg.launcherLabel.trim()
+        ? serverCfg.launcherLabel
+        : local.launcherLabel,
+    cornerStyle: serverCfg.cornerStyle || local.cornerStyle,
+    starterPromptsText: resolveStarterPromptsText(agent, lang),
+  };
+}
+
+function buildBaselineSnapshot(
+  name: string,
+  welcomeMessage: string,
+  defaultLanguage: SupportedLanguage,
+  primaryColor: string,
+  showBranding: boolean,
+  prefs: LocalWidgetPrefs
+) {
+  return {
+    name,
+    welcomeMessage,
+    defaultLanguage,
+    primaryColor: primaryColor.toLowerCase(),
+    showBranding,
+    starterPrompts: parseStarterPrompts(prefs.starterPromptsText),
+    widgetConfig: {
+      position: prefs.position,
+      theme: prefs.theme,
+      launcherStyle: prefs.launcherStyle,
+      launcherLabel: prefs.launcherLabel.trim(),
+      cornerStyle: prefs.cornerStyle,
+    },
+  };
+}
+
 export function WidgetStudioView({
   agent,
   lang,
@@ -182,10 +224,18 @@ export function WidgetStudioView({
   const [primaryColor, setPrimaryColor] = useState<string>(agent.primaryColor || '#2563EB');
   const [showBranding, setShowBranding] = useState<boolean>(agent.showBranding !== false);
 
-  const [prefs, setPrefs] = useState<LocalWidgetPrefs>(() => ({
-    ...readLocalPrefs(agent.id, lang),
-    starterPromptsText: resolveStarterPromptsText(agent, lang),
-  }));
+  const [prefs, setPrefs] = useState<LocalWidgetPrefs>(() => buildInitialPrefs(agent, lang));
+  const [baseline, setBaseline] = useState(() => {
+    const initialPrefs = buildInitialPrefs(agent, lang);
+    return buildBaselineSnapshot(
+      agent.name || 'Askmink',
+      agent.welcomeMessage || 'Hi! How can I help you today?',
+      agent.defaultLanguage || 'en',
+      agent.primaryColor || '#2563EB',
+      agent.showBranding !== false,
+      initialPrefs
+    );
+  });
 
   const [viewport, setViewport] = useState<'desktop' | 'mobile'>('desktop');
   const [widgetOpen, setWidgetOpen] = useState(true);
@@ -210,21 +260,35 @@ export function WidgetStudioView({
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setName(agent.name || 'Askmink');
-    setWelcomeMessage(agent.welcomeMessage || 'Hi! How can I help you today?');
-    setDefaultLanguage(agent.defaultLanguage || 'en');
-    setPrimaryColor(agent.primaryColor || '#2563EB');
-    setShowBranding(agent.showBranding !== false);
-    setPrefs({
-      ...readLocalPrefs(agent.id, lang),
-      starterPromptsText: resolveStarterPromptsText(agent, lang),
-    });
+    const nextName = agent.name || 'Askmink';
+    const nextWelcome = agent.welcomeMessage || 'Hi! How can I help you today?';
+    const nextLang = agent.defaultLanguage || 'en';
+    const nextColor = agent.primaryColor || '#2563EB';
+    const nextBranding = agent.showBranding !== false;
+    const nextPrefs = buildInitialPrefs(agent, lang);
+
+    setName(nextName);
+    setWelcomeMessage(nextWelcome);
+    setDefaultLanguage(nextLang);
+    setPrimaryColor(nextColor);
+    setShowBranding(nextBranding);
+    setPrefs(nextPrefs);
+    setBaseline(
+      buildBaselineSnapshot(
+        nextName,
+        nextWelcome,
+        nextLang,
+        nextColor,
+        nextBranding,
+        nextPrefs
+      )
+    );
     setConversationId(undefined);
     setMessages([
       {
         id: 'welcome',
         role: 'assistant',
-        text: agent.welcomeMessage || 'Hi! How can I help you today?',
+        text: nextWelcome,
       },
     ]);
     setNotice(null);
@@ -237,31 +301,56 @@ export function WidgetStudioView({
   }, [welcomeMessage]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(`askmink_widget_prefs_${agent.id}`, JSON.stringify(prefs));
-    } catch {
-      // Ignore storage write errors
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(`askmink_widget_prefs_${agent.id}`, JSON.stringify(prefs));
+      } catch {
+        // Ignore storage write errors
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [agent.id, prefs]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, widgetOpen, previewMode]);
 
-  const starterPrompts = parseStarterPrompts(prefs.starterPromptsText);
-  const savedStarterPrompts = Array.isArray(agent.starterPrompts)
-    ? parseStarterPrompts(
-        agent.starterPrompts.map((s: unknown) => String(s ?? '').trim()).join('\n')
-      )
-    : [];
+  const starterPrompts = useMemo(
+    () => parseStarterPrompts(prefs.starterPromptsText),
+    [prefs.starterPromptsText]
+  );
 
-  const isDirty =
-    name !== (agent.name || '') ||
-    welcomeMessage !== (agent.welcomeMessage || '') ||
-    defaultLanguage !== (agent.defaultLanguage || 'en') ||
-    primaryColor.toLowerCase() !== (agent.primaryColor || '#2563EB').toLowerCase() ||
-    showBranding !== (agent.showBranding !== false) ||
-    JSON.stringify(starterPrompts) !== JSON.stringify(savedStarterPrompts);
+  const currentWidgetConfig = useMemo(
+    () => ({
+      position: prefs.position,
+      theme: prefs.theme,
+      launcherStyle: prefs.launcherStyle,
+      launcherLabel: prefs.launcherLabel.trim(),
+      cornerStyle: prefs.cornerStyle,
+    }),
+    [prefs.position, prefs.theme, prefs.launcherStyle, prefs.launcherLabel, prefs.cornerStyle]
+  );
+
+  const isDirty = useMemo(
+    () =>
+      name !== baseline.name ||
+      welcomeMessage !== baseline.welcomeMessage ||
+      defaultLanguage !== baseline.defaultLanguage ||
+      primaryColor.toLowerCase() !== baseline.primaryColor ||
+      showBranding !== baseline.showBranding ||
+      JSON.stringify(starterPrompts) !== JSON.stringify(baseline.starterPrompts) ||
+      JSON.stringify(currentWidgetConfig) !== JSON.stringify(baseline.widgetConfig),
+    [
+      name,
+      welcomeMessage,
+      defaultLanguage,
+      primaryColor,
+      showBranding,
+      starterPrompts,
+      currentWidgetConfig,
+      baseline,
+    ]
+  );
 
   useEffect(() => {
     onDirtyChange?.(isDirty);
@@ -306,10 +395,21 @@ export function WidgetStudioView({
           primaryColor: validHex,
           showBranding,
           starterPrompts,
+          widgetConfig: currentWidgetConfig,
         },
       });
       setName(nextName);
       setWelcomeMessage(nextWelcome);
+      setBaseline(
+        buildBaselineSnapshot(
+          nextName,
+          nextWelcome,
+          defaultLanguage,
+          validHex,
+          showBranding,
+          prefs
+        )
+      );
       try {
         localStorage.setItem(`askmink_check_widget_${agent.id}`, '1');
       } catch {
@@ -326,10 +426,15 @@ export function WidgetStudioView({
     }
   }
 
+  const handleSaveRef = useRef(handleSave);
+  handleSaveRef.current = handleSave;
+
   useEffect(() => {
-    onRegisterSave?.(handleSave);
-    return () => onRegisterSave?.(null);
-  });
+    if (!onRegisterSave) return;
+    const stableSave = () => handleSaveRef.current();
+    onRegisterSave(stableSave);
+    return () => onRegisterSave(null);
+  }, [onRegisterSave]);
 
   async function handleCopyEmbed() {
     try {
@@ -431,7 +536,7 @@ export function WidgetStudioView({
   const isDarkWidget = prefs.theme === 'dark';
 
   return (
-    <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+    <div className="page-enter flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
       {/* Left Inspector: Customization Controls */}
       <aside className="w-full lg:w-[370px] xl:w-[400px] bg-card border-b lg:border-b-0 lg:border-r border-border flex flex-col shrink-0 max-h-[48vh] lg:max-h-none">
         <div className="px-5 py-4 border-b border-border shrink-0">
@@ -705,7 +810,11 @@ export function WidgetStudioView({
             {isDirty ? t.unsavedChanges : t.allChangesSaved || 'All changes saved'}
           </span>
           <Button type="button" onClick={handleSave} disabled={saving}>
-            <Save className="size-3.5" aria-hidden="true" />
+            {saving ? (
+              <Spinner size="xs" decorative />
+            ) : (
+              <Save className="size-3.5" aria-hidden="true" />
+            )}
             <span>{saving ? t.saving : t.saveChanges}</span>
           </Button>
         </div>

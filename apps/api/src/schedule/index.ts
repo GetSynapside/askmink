@@ -16,7 +16,12 @@ function formatIcsDate(date: Date): string {
 }
 
 function escapeIcsText(text: string): string {
-  return text.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+  return text
+    .replace(/[\r\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\n/g, '\\n');
 }
 
 export function generateBookingIcs(booking: {
@@ -28,6 +33,7 @@ export function generateBookingIcs(booking: {
   endsAt: Date;
   notes?: string;
 }): string {
+  const safeEmail = booking.visitorEmail.replace(/[\r\n\u0000]/g, '').trim();
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -41,7 +47,7 @@ export function generateBookingIcs(booking: {
     `DTEND:${formatIcsDate(booking.endsAt)}`,
     `SUMMARY:${escapeIcsText(`Meeting with ${booking.agentName} — ${booking.visitorName}`)}`,
     `DESCRIPTION:${escapeIcsText(booking.notes || 'Scheduled via Askmink')}`,
-    `ATTENDEE;CN=${escapeIcsText(booking.visitorName)}:mailto:${booking.visitorEmail}`,
+    `ATTENDEE;CN=${escapeIcsText(booking.visitorName)}:mailto:${safeEmail}`,
     'STATUS:CONFIRMED',
     'END:VEVENT',
     'END:VCALENDAR',

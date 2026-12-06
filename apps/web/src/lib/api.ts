@@ -121,7 +121,10 @@ export function fetchAuthSession(force = false): Promise<AuthSessionResponse> {
   run = (async (): Promise<AuthSessionResponse> => {
     try {
       const headers = await buildAuthHeaders();
-      const res = await fetch('/api/auth/session', {
+      const isInviteRoute =
+        typeof window !== 'undefined' && window.location.pathname.startsWith('/invite/');
+      const sessionUrl = isInviteRoute ? '/api/auth/session?noProvision=1' : '/api/auth/session';
+      const res = await fetch(sessionUrl, {
         credentials: 'include',
         headers,
       });

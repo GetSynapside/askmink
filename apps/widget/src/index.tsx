@@ -1,5 +1,5 @@
 import { Fragment, render, type ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { WIDGET_CSS } from './styles';
 
 type Lang = 'en' | 'pt' | 'es';
@@ -17,10 +17,20 @@ interface UICard {
 
 interface ChatMsg {
   id: string;
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'human';
   text: string;
   citations?: Citation[];
   cards?: UICard[];
+  feedback?: 'up' | 'down' | null;
+  senderName?: string | null;
+}
+
+interface WidgetAppearance {
+  position?: 'bottom-right' | 'bottom-left';
+  theme?: 'light' | 'dark';
+  launcherStyle?: 'icon' | 'pill';
+  launcherLabel?: string;
+  cornerStyle?: 'rounded' | 'classic' | 'sharp';
 }
 
 interface WidgetConfig {
@@ -31,6 +41,7 @@ interface WidgetConfig {
   starterPrompts?: string[];
   primaryColor: string;
   showBranding: boolean;
+  widgetConfig?: WidgetAppearance;
 }
 
 interface I18NStrings {
@@ -54,6 +65,16 @@ interface I18NStrings {
   errorOrigin: string;
   errorRateLimit: string;
   errorGeneric: string;
+  copy: string;
+  copied: string;
+  clearChat: string;
+  talkHuman: string;
+  humanRequested: string;
+  humanAgent: string;
+  handoffReasonPh: string;
+  handoffSubmit: string;
+  rateConversation: string;
+  thanksRating: string;
 }
 
 const I18N: Record<Lang, I18NStrings> = {
@@ -74,10 +95,20 @@ const I18N: Record<Lang, I18NStrings> = {
     openLauncher: 'Open Askmink',
     closeLauncher: 'Close Askmink',
     chatDialogLabel: 'Askmink Chat',
-    thinking: 'Thinking...',
+    thinking: 'Typing...',
     errorOrigin: 'This domain is not authorized to use this assistant.',
     errorRateLimit: 'Too many messages right now. Please wait a moment and try again.',
     errorGeneric: 'Sorry, I could not respond right now. Please try again.',
+    copy: 'Copy',
+    copied: 'Copied',
+    clearChat: 'New chat',
+    talkHuman: 'Human',
+    humanRequested: 'Human support requested. A team member will reply here shortly.',
+    humanAgent: 'Support Agent',
+    handoffReasonPh: 'How can our team help?',
+    handoffSubmit: 'Request human',
+    rateConversation: 'Rate this chat',
+    thanksRating: 'Thanks for your feedback!',
   },
   pt: {
     online: 'Online',
@@ -96,10 +127,20 @@ const I18N: Record<Lang, I18NStrings> = {
     openLauncher: 'Abrir Askmink',
     closeLauncher: 'Fechar Askmink',
     chatDialogLabel: 'Chat Askmink',
-    thinking: 'Respondendo...',
+    thinking: 'Digitando...',
     errorOrigin: 'Este domínio não está autorizado a usar este assistente.',
     errorRateLimit: 'Muitas mensagens em seguida. Aguarde um instante e tente novamente.',
     errorGeneric: 'Desculpe, não foi possível responder agora. Tente novamente.',
+    copy: 'Copiar',
+    copied: 'Copiado',
+    clearChat: 'Nova conversa',
+    talkHuman: 'Humano',
+    humanRequested: 'Atendimento humano solicitado. Um membro da equipe responderá aqui em breve.',
+    humanAgent: 'Atendente',
+    handoffReasonPh: 'Como nossa equipe pode ajudar?',
+    handoffSubmit: 'Chamar atendente',
+    rateConversation: 'Avalie o atendimento',
+    thanksRating: 'Obrigado pela avaliação!',
   },
   es: {
     online: 'En línea',
@@ -118,10 +159,20 @@ const I18N: Record<Lang, I18NStrings> = {
     openLauncher: 'Abrir Askmink',
     closeLauncher: 'Cerrar Askmink',
     chatDialogLabel: 'Chat de Askmink',
-    thinking: 'Pensando...',
+    thinking: 'Escribiendo...',
     errorOrigin: 'Este dominio no está autorizado para usar este asistente.',
     errorRateLimit: 'Demasiados mensajes seguidos. Espera un momento e inténtalo de nuevo.',
     errorGeneric: 'Lo siento, no pude responder en este momento. Inténtalo de nuevo.',
+    copy: 'Copiar',
+    copied: 'Copiado',
+    clearChat: 'Nueva charla',
+    talkHuman: 'Humano',
+    humanRequested: 'Atención humana solicitada. Un agente responderá aquí pronto.',
+    humanAgent: 'Agente',
+    handoffReasonPh: '¿Cómo puede ayudar nuestro equipo?',
+    handoffSubmit: 'Solicitar agente',
+    rateConversation: 'Califica este chat',
+    thanksRating: '¡Gracias por tu calificación!',
   },
 };
 
@@ -144,23 +195,32 @@ function resolveLanguage(dataLang?: Lang | null, cfgLang?: string | null): Lang 
   );
 }
 
-function isSafeHttpUrl(rawUrl: unknown): rawUrl is string {
-  if (typeof rawUrl !== 'string') return false;
+function parseSafeHttpUrl(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
-  if (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)) return false;
-  if (!/^https?:\/\//i.test(trimmed)) return false;
+  if (!trimmed || trimmed.startsWith('//') || /[\u0000-\u001F\u007F]/.test(trimmed)) return null;
+  if (!/^https?:\/\//i.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
-    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.length > 0;
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.length > 0
+      ? parsed.href
+      : null;
   } catch {
-    return false;
+    return null;
   }
 }
+
+function isSafeHttpUrl(rawUrl: unknown): rawUrl is string {
+  return parseSafeHttpUrl(rawUrl) !== null;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 class WidgetFriendlyError extends Error {}
 
 function mapStatusError(status: number, t: I18NStrings): string {
-  if (status === 403) return t.errorOrigin;
+  if (status === 401 || status === 403) return t.errorOrigin;
   if (status === 429) return t.errorRateLimit;
   return t.errorGeneric;
 }
@@ -230,11 +290,12 @@ function parseInline(text: string, depth = 0): ComponentChildren[] {
           const label = text.slice(i + 1, closeBracket);
           const rawUrl = text.slice(closeBracket + 2, j - 1);
           flush();
-          if (isSafeHttpUrl(rawUrl)) {
+          const safeHref = parseSafeHttpUrl(rawUrl);
+          if (safeHref) {
             out.push(
               <a
                 key={`a-${i}`}
-                href={rawUrl.trim()}
+                href={safeHref}
                 target="_blank"
                 rel="noopener noreferrer"
               >
@@ -333,13 +394,47 @@ function parseInline(text: string, depth = 0): ComponentChildren[] {
   return out;
 }
 
-function SafeMarkdown({ text }: { text: string }) {
+function CodeBlock({ code, t }: { code: string; t: I18NStrings }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div class="am-pre-wrap">
+      <button
+        type="button"
+        class="am-copy-code"
+        onClick={() => {
+          void navigator.clipboard?.writeText(code).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          });
+        }}
+      >
+        {copied ? t.copied : t.copy}
+      </button>
+      <pre class="am-pre">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
+
+function SafeMarkdown({ text, t }: { text: string; t: I18NStrings }) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const blocks: ComponentChildren[] = [];
   let i = 0;
 
   while (i < lines.length) {
     const line = lines[i] ?? '';
+    if (line.trim().startsWith('```')) {
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !(lines[i] ?? '').trim().startsWith('```')) {
+        codeLines.push(lines[i] ?? '');
+        i++;
+      }
+      if (i < lines.length) i++;
+      blocks.push(<CodeBlock key={blocks.length} code={codeLines.join('\n')} t={t} />);
+      continue;
+    }
     if (!line.trim()) {
       i++;
       continue;
@@ -398,6 +493,10 @@ interface SharedRuntime {
   theme: 'light' | 'dark';
   radius: 'rounded' | 'classic' | 'sharp';
   launcherLabel: string;
+  hasExplicitPos?: boolean;
+  hasExplicitTheme?: boolean;
+  hasExplicitRadius?: boolean;
+  hasExplicitLabel?: boolean;
   sessionJwt?: string;
   context: Record<string, unknown>;
   setOpenExternal?: (open: boolean) => void;
@@ -408,12 +507,14 @@ function BookingSlotsCard({
   apiBase,
   agentId,
   conversationId,
+  conversationToken,
   t,
 }: {
   card: UICard;
   apiBase: string;
   agentId: string;
   conversationId?: string;
+  conversationToken?: string;
   t: I18NStrings;
 }) {
   const slots = (card.slots || []) as Array<{ startsAt: string; endsAt: string; label: string }>;
@@ -462,6 +563,7 @@ function BookingSlotsCard({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           conversationId,
+          conversationToken,
           visitorName: name.trim(),
           visitorEmail: email.trim(),
           startsAt: selected.startsAt,
@@ -503,6 +605,7 @@ function BookingSlotsCard({
         class="am-input"
         placeholder={t.namePh}
         value={name}
+        maxLength={120}
         onInput={(e) => setName((e.target as HTMLInputElement).value)}
         required
       />
@@ -511,6 +614,7 @@ function BookingSlotsCard({
         type="email"
         placeholder={t.emailPh}
         value={email}
+        maxLength={255}
         onInput={(e) => setEmail((e.target as HTMLInputElement).value)}
         required
       />
@@ -523,14 +627,47 @@ function BookingSlotsCard({
 }
 
 function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
+  const storageKey = `askmink_conv_${runtime.agentId}`;
   const [open, setOpen] = useState(false);
   const [config, setConfig] = useState<WidgetConfig | null>(null);
   const [lang, setLang] = useState<Lang>(() => resolveLanguage(runtime.lang));
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [conversationId, setConversationId] = useState<string | undefined>(undefined);
+  const [conversationId, setConversationId] = useState<string | undefined>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+      return typeof saved?.conversationId === 'string' ? saved.conversationId : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  const [conversationToken, setConversationToken] = useState<string | undefined>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+      return typeof saved?.conversationToken === 'string' ? saved.conversationToken : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  const [convStatus, setConvStatus] = useState<string>('resolved_ai');
+  const [rating, setRating] = useState<number | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [showHandoffForm, setShowHandoffForm] = useState(false);
+  const [handoffEmail, setHandoffEmail] = useState('');
+  const [handoffReason, setHandoffReason] = useState('');
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  const [dismissedConfirmIds, setDismissedConfirmIds] = useState<Record<string, boolean>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!conversationId || !conversationToken) return;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({ conversationId, conversationToken }));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [conversationId, conversationToken, storageKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -554,6 +691,46 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
         setConfig(cfg);
         setLang(resolved);
         const welcomeText = cfg.welcomeMessage?.trim() || I18N[resolved].welcome;
+
+        if (conversationId && conversationToken) {
+          try {
+            const histRes = await fetch(
+              `${runtime.apiBase}/api/widget/${runtime.agentId}/conversations/${conversationId}?token=${encodeURIComponent(conversationToken)}`
+            );
+            if (histRes.ok) {
+              const histData = await parseJsonSafe(histRes);
+              if (!cancelled && Array.isArray(histData?.messages) && histData.messages.length > 0) {
+                setConvStatus(histData.conversation?.status || 'resolved_ai');
+                if (typeof histData.conversation?.rating === 'number') {
+                  setRating(histData.conversation.rating);
+                }
+                const restored: ChatMsg[] = [
+                  { id: 'welcome', role: 'assistant', text: welcomeText },
+                  ...histData.messages
+                    .filter((m: any) => m.role === 'user' || m.role === 'assistant' || m.role === 'human')
+                    .map((m: any) => ({
+                      id: m.id,
+                      role: m.role,
+                      text: m.content || '',
+                      feedback: m.feedback ?? null,
+                      senderName: m.senderName ?? null,
+                    })),
+                ];
+                setMessages(restored);
+                return;
+              }
+            } else if (histRes.status === 403 || histRes.status === 404) {
+              try {
+                localStorage.removeItem(storageKey);
+              } catch {}
+              setConversationId(undefined);
+              setConversationToken(undefined);
+            }
+          } catch {
+            // Fallback to fresh welcome message
+          }
+        }
+
         setMessages((prev) =>
           prev.length === 0
             ? [{ id: 'welcome', role: 'assistant', text: welcomeText }]
@@ -574,6 +751,39 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
       runtime.setOpenExternal = undefined;
     };
   }, []);
+
+  // Poll for human replies when handoff is active
+  useEffect(() => {
+    if (!open || !conversationId || !conversationToken) return;
+    if (convStatus !== 'handoff_requested' && convStatus !== 'human_active') return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(
+          `${runtime.apiBase}/api/widget/${runtime.agentId}/conversations/${conversationId}?token=${encodeURIComponent(conversationToken)}`
+        );
+        if (!res.ok) return;
+        const data = await parseJsonSafe(res);
+        if (!Array.isArray(data?.messages)) return;
+        setConvStatus(data.conversation?.status || convStatus);
+        const welcomeText = config?.welcomeMessage?.trim() || I18N[lang].welcome;
+        setMessages([
+          { id: 'welcome', role: 'assistant', text: welcomeText },
+          ...data.messages
+            .filter((m: any) => m.role === 'user' || m.role === 'assistant' || m.role === 'human')
+            .map((m: any) => ({
+              id: m.id,
+              role: m.role,
+              text: m.content || '',
+              feedback: m.feedback ?? null,
+              senderName: m.senderName ?? null,
+            })),
+        ]);
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [open, convStatus, conversationId, conversationToken, config, lang, runtime.apiBase, runtime.agentId]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -613,6 +823,7 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           conversationId,
+          conversationToken,
           message: trimmed,
           pageUrl: window.location.pathname + window.location.search,
           language: lang,
@@ -629,6 +840,7 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
         throw new WidgetFriendlyError(t.errorGeneric);
       }
       if (data.conversationId) setConversationId(data.conversationId);
+      if (data.conversationToken) setConversationToken(data.conversationToken);
       setMessages((prev) => [
         ...prev,
         {
@@ -650,13 +862,290 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
     }
   }
 
+  function clearConversation() {
+    try {
+      localStorage.removeItem(storageKey);
+    } catch {
+      // Ignore
+    }
+    setConversationId(undefined);
+    setConversationToken(undefined);
+    setConvStatus('resolved_ai');
+    setRating(null);
+    setShowHandoffForm(false);
+    const welcomeText = config?.welcomeMessage?.trim() || I18N[lang].welcome;
+    setMessages([{ id: 'welcome', role: 'assistant', text: welcomeText }]);
+  }
+
+  async function sendFeedback(messageId: string | undefined, feedback?: 'up' | 'down', stars?: number) {
+    if (!conversationId || !conversationToken) return;
+    if (messageId && feedback) {
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, feedback } : m)));
+    }
+    if (stars !== undefined) {
+      setRating(stars);
+    }
+    try {
+      await fetch(`${runtime.apiBase}/api/widget/${runtime.agentId}/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversationId,
+          conversationToken,
+          messageId: messageId && UUID_RE.test(messageId) ? messageId : undefined,
+          feedback,
+          rating: stars,
+        }),
+      });
+    } catch {
+      // Ignore network errors
+    }
+  }
+
+  async function submitHandoff(e: Event) {
+    e.preventDefault();
+    if (!conversationId || !conversationToken || handoffBusy) return;
+    setHandoffBusy(true);
+    try {
+      const res = await fetch(`${runtime.apiBase}/api/widget/${runtime.agentId}/handoff`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversationId,
+          conversationToken,
+          visitorEmail: handoffEmail.trim() || undefined,
+          reason: handoffReason.trim() || undefined,
+        }),
+      });
+      if (res.ok) {
+        setConvStatus('handoff_requested');
+        setShowHandoffForm(false);
+        setHandoffReason('');
+        setMessages((prev) => [
+          ...prev,
+          { id: String(Date.now()), role: 'assistant', text: t.humanRequested },
+        ]);
+      }
+    } finally {
+      setHandoffBusy(false);
+    }
+  }
+
+  const safePrimaryColor = HEX_COLOR_RE.test(config?.primaryColor || '')
+    ? config!.primaryColor
+    : '#2563EB';
+
+  const effectivePosition = runtime.hasExplicitPos
+    ? runtime.position
+    : config?.widgetConfig?.position || runtime.position;
+  const effectiveTheme = runtime.hasExplicitTheme
+    ? runtime.theme
+    : config?.widgetConfig?.theme || runtime.theme;
+  const effectiveRadius = runtime.hasExplicitRadius
+    ? runtime.radius
+    : config?.widgetConfig?.cornerStyle || runtime.radius;
+  const effectiveLauncherLabel = runtime.hasExplicitLabel
+    ? runtime.launcherLabel
+    : config?.widgetConfig?.launcherStyle === 'pill'
+      ? config.widgetConfig.launcherLabel || ''
+      : config?.widgetConfig?.launcherStyle === 'icon'
+        ? ''
+        : runtime.launcherLabel;
+
+  const renderedMessages = useMemo(
+    () =>
+      messages.map((m) => (
+        <div
+          key={m.id}
+          class={`am-msg ${
+            m.role === 'user' ? 'am-msg-user' : m.role === 'human' ? 'am-msg-human' : 'am-msg-bot'
+          }`}
+        >
+          {m.role === 'human' && (
+            <div class="am-human-tag">{m.senderName || t.humanAgent}</div>
+          )}
+          {m.role === 'assistant' || m.role === 'human' ? (
+            <SafeMarkdown text={m.text} t={t} />
+          ) : (
+            <div class="am-user-text">{m.text}</div>
+          )}
+
+          {m.role === 'assistant' && m.id !== 'welcome' && m.id !== 'config-error' && (
+            <div class="am-msg-actions">
+              <button
+                type="button"
+                class="am-act-btn"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(m.text).then(() => {
+                    setCopiedMsgId(m.id);
+                    setTimeout(() => setCopiedMsgId(null), 1500);
+                  });
+                }}
+              >
+                {copiedMsgId === m.id ? t.copied : t.copy}
+              </button>
+              {conversationId && conversationToken && UUID_RE.test(m.id) && (
+                <>
+                  <button
+                    type="button"
+                    class={`am-act-btn ${m.feedback === 'up' ? 'am-act-btn-active' : ''}`}
+                    aria-label="Thumbs up"
+                    onClick={() => void sendFeedback(m.id, 'up')}
+                  >
+                    👍
+                  </button>
+                  <button
+                    type="button"
+                    class={`am-act-btn ${m.feedback === 'down' ? 'am-act-btn-active' : ''}`}
+                    aria-label="Thumbs down"
+                    onClick={() => void sendFeedback(m.id, 'down')}
+                  >
+                    👎
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {m.citations && m.citations.length > 0 && (
+            <div class="am-citations">
+              {m.citations.map((c, idx) =>
+                isSafeHttpUrl(c.url) ? (
+                  <a
+                    key={c.sourceId || idx}
+                    class="am-cite"
+                    href={c.url.trim()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {c.title}
+                  </a>
+                ) : (
+                  <span key={c.sourceId || idx} class="am-cite">
+                    {c.title}
+                  </span>
+                )
+              )}
+            </div>
+          )}
+
+          {dedupeCards(m.cards).map((card, idx) => {
+            if (card.type === 'booking_slots') {
+              return (
+                <BookingSlotsCard
+                  key={idx}
+                  card={card}
+                  apiBase={runtime.apiBase}
+                  agentId={runtime.agentId}
+                  conversationId={conversationId}
+                  conversationToken={conversationToken}
+                  t={t}
+                />
+              );
+            }
+            if (card.type === 'product_card') {
+              const pid = typeof card.productId === 'string' ? card.productId.trim() : '';
+              return (
+                <div key={pid ? `product-${pid}` : idx} class="am-card">
+                  <div class="am-card-title">{card.name}</div>
+                  <div class="am-card-desc">{card.description}</div>
+                  <div class="am-price">{card.priceLabel}</div>
+                  {isSafeHttpUrl(card.checkoutUrl) && (
+                    <a
+                      class="am-btn"
+                      href={card.checkoutUrl.trim()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {t.checkout}
+                    </a>
+                  )}
+                </div>
+              );
+            }
+            if (card.type === 'ticket_card') {
+              return (
+                <div key={idx} class="am-card">
+                  <div class="am-card-title">{card.subject}</div>
+                  <div class="am-card-desc">{card.summary}</div>
+                  <span class="am-badge am-badge-ok">{card.status}</span>
+                </div>
+              );
+            }
+            if (card.type === 'diagnostic_card') {
+              const cls =
+                card.status === 'success'
+                  ? 'am-badge-ok'
+                  : card.status === 'warning'
+                    ? 'am-badge-warn'
+                    : 'am-badge-err';
+              return (
+                <div key={idx} class="am-card">
+                  <div class="am-card-title">{card.toolName}</div>
+                  <div class="am-card-desc">{card.summary}</div>
+                  <span class={`am-badge ${cls}`}>{card.status}</span>
+                </div>
+              );
+            }
+            if (card.type === 'confirmation_request') {
+              const callId = String(card.toolCallId || idx);
+              const dismissed = Boolean(dismissedConfirmIds[callId]);
+              return (
+                <div key={idx} class="am-card">
+                  <div class="am-card-title">{card.toolName}</div>
+                  <div class="am-card-desc">{card.description}</div>
+                  {!dismissed && (
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button
+                        type="button"
+                        class="am-btn"
+                        disabled={loading}
+                        onClick={() => {
+                          setDismissedConfirmIds((prev) => ({ ...prev, [callId]: true }));
+                          void sendMessage(`Confirm ${card.toolName}`, card.toolCallId);
+                        }}
+                      >
+                        {t.confirmAction}
+                      </button>
+                      <button
+                        type="button"
+                        class="am-btn am-btn-sec"
+                        disabled={loading}
+                        onClick={() =>
+                          setDismissedConfirmIds((prev) => ({ ...prev, [callId]: true }))
+                        }
+                      >
+                        {t.cancel}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+            return null;
+          })}
+        </div>
+      )),
+    [
+      messages,
+      loading,
+      dismissedConfirmIds,
+      copiedMsgId,
+      t,
+      runtime.apiBase,
+      runtime.agentId,
+      conversationId,
+      conversationToken,
+    ]
+  );
+
   return (
     <div
       class="am-root"
-      data-position={runtime.position}
-      data-theme={runtime.theme}
-      data-radius={runtime.radius}
-      style={{ '--am-primary': config?.primaryColor || '#2563EB' } as any}
+      data-position={effectivePosition}
+      data-theme={effectiveTheme}
+      data-radius={effectiveRadius}
+      style={{ '--am-primary': safePrimaryColor } as any}
     >
       {open && (
         <div class="am-panel" role="dialog" aria-label={config?.name || t.chatDialogLabel}>
@@ -671,128 +1160,40 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              class="am-close"
-              aria-label={t.close}
-              onClick={() => setOpen(false)}
-            >
-              ×
-            </button>
+            <div class="am-header-actions">
+              {conversationId && conversationToken && convStatus !== 'handoff_requested' && convStatus !== 'human_active' && (
+                <button
+                  type="button"
+                  class="am-icon-btn"
+                  title={t.talkHuman}
+                  onClick={() => setShowHandoffForm((v) => !v)}
+                >
+                  {t.talkHuman}
+                </button>
+              )}
+              {hasUserMessage && (
+                <button
+                  type="button"
+                  class="am-icon-btn"
+                  title={t.clearChat}
+                  onClick={clearConversation}
+                >
+                  {t.clearChat}
+                </button>
+              )}
+              <button
+                type="button"
+                class="am-close"
+                aria-label={t.close}
+                onClick={() => setOpen(false)}
+              >
+                ×
+              </button>
+            </div>
           </div>
 
           <div class="am-messages" ref={scrollRef}>
-            {messages.map((m) => (
-              <div key={m.id} class={`am-msg ${m.role === 'user' ? 'am-msg-user' : 'am-msg-bot'}`}>
-                {m.role === 'assistant' ? (
-                  <SafeMarkdown text={m.text} />
-                ) : (
-                  <div class="am-user-text">{m.text}</div>
-                )}
-
-                {m.citations && m.citations.length > 0 && (
-                  <div class="am-citations">
-                    {m.citations.map((c, idx) =>
-                      isSafeHttpUrl(c.url) ? (
-                        <a
-                          key={c.sourceId || idx}
-                          class="am-cite"
-                          href={c.url.trim()}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          {c.title}
-                        </a>
-                      ) : (
-                        <span key={c.sourceId || idx} class="am-cite">
-                          {c.title}
-                        </span>
-                      )
-                    )}
-                  </div>
-                )}
-
-                {dedupeCards(m.cards).map((card, idx) => {
-                  if (card.type === 'booking_slots') {
-                    return (
-                      <BookingSlotsCard
-                        key={idx}
-                        card={card}
-                        apiBase={runtime.apiBase}
-                        agentId={runtime.agentId}
-                        conversationId={conversationId}
-                        t={t}
-                      />
-                    );
-                  }
-                  if (card.type === 'product_card') {
-                    const pid = typeof card.productId === 'string' ? card.productId.trim() : '';
-                    return (
-                      <div key={pid ? `product-${pid}` : idx} class="am-card">
-                        <div class="am-card-title">{card.name}</div>
-                        <div class="am-card-desc">{card.description}</div>
-                        <div class="am-price">{card.priceLabel}</div>
-                        {isSafeHttpUrl(card.checkoutUrl) && (
-                          <a
-                            class="am-btn"
-                            href={card.checkoutUrl.trim()}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            {t.checkout}
-                          </a>
-                        )}
-                      </div>
-                    );
-                  }
-                  if (card.type === 'ticket_card') {
-                    return (
-                      <div key={idx} class="am-card">
-                        <div class="am-card-title">{card.subject}</div>
-                        <div class="am-card-desc">{card.summary}</div>
-                        <span class="am-badge am-badge-ok">{card.status}</span>
-                      </div>
-                    );
-                  }
-                  if (card.type === 'diagnostic_card') {
-                    const cls =
-                      card.status === 'success'
-                        ? 'am-badge-ok'
-                        : card.status === 'warning'
-                          ? 'am-badge-warn'
-                          : 'am-badge-err';
-                    return (
-                      <div key={idx} class="am-card">
-                        <div class="am-card-title">{card.toolName}</div>
-                        <div class="am-card-desc">{card.summary}</div>
-                        <span class={`am-badge ${cls}`}>{card.status}</span>
-                      </div>
-                    );
-                  }
-                  if (card.type === 'confirmation_request') {
-                    return (
-                      <div key={idx} class="am-card">
-                        <div class="am-card-title">{card.toolName}</div>
-                        <div class="am-card-desc">{card.description}</div>
-                        <div style={{ display: 'flex', gap: '8px' }}>
-                          <button
-                            type="button"
-                            class="am-btn"
-                            onClick={() => sendMessage(`Confirm ${card.toolName}`, card.toolCallId)}
-                          >
-                            {t.confirmAction}
-                          </button>
-                          <button type="button" class="am-btn am-btn-sec">
-                            {t.cancel}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  }
-                  return null;
-                })}
-              </div>
-            ))}
+            {renderedMessages}
 
             {showStarters && (
               <div class="am-starters">
@@ -821,6 +1222,55 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
             )}
           </div>
 
+          {showHandoffForm && (
+            <form class="am-handoff-box" onSubmit={submitHandoff}>
+              <input
+                class="am-input"
+                type="email"
+                placeholder={t.emailPh}
+                value={handoffEmail}
+                onInput={(e) => setHandoffEmail((e.target as HTMLInputElement).value)}
+              />
+              <input
+                class="am-input"
+                placeholder={t.handoffReasonPh}
+                value={handoffReason}
+                onInput={(e) => setHandoffReason((e.target as HTMLInputElement).value)}
+              />
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <button class="am-btn" type="submit" disabled={handoffBusy}>
+                  {t.handoffSubmit}
+                </button>
+                <button
+                  class="am-btn am-btn-sec"
+                  type="button"
+                  onClick={() => setShowHandoffForm(false)}
+                >
+                  {t.cancel}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {conversationId && conversationToken && hasUserMessage && (
+            <div class="am-csat">
+              <span>{rating ? t.thanksRating : t.rateConversation}</span>
+              <div class="am-stars" role="group" aria-label={t.rateConversation}>
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    class={`am-star ${(rating ?? 0) >= star ? 'am-star-active' : ''}`}
+                    aria-label={`${star} star`}
+                    onClick={() => void sendFeedback(undefined, undefined, star)}
+                  >
+                    ★
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <form
             class="am-form"
             onSubmit={(e) => {
@@ -833,6 +1283,7 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
               placeholder={t.placeholder}
               aria-label={t.placeholder}
               value={input}
+              maxLength={4000}
               onInput={(e) => setInput((e.target as HTMLInputElement).value)}
               disabled={loading}
             />
@@ -847,11 +1298,11 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
 
       <button
         type="button"
-        class={`am-launcher ${!runtime.launcherLabel || open ? 'am-launcher-icon' : ''}`}
-        aria-label={open ? t.closeLauncher : runtime.launcherLabel || t.openLauncher}
+        class={`am-launcher ${!effectiveLauncherLabel || open ? 'am-launcher-icon' : ''}`}
+        aria-label={open ? t.closeLauncher : effectiveLauncherLabel || t.openLauncher}
         onClick={() => setOpen((o) => !o)}
       >
-        {open ? '×' : runtime.launcherLabel ? `✦ ${runtime.launcherLabel}` : '✦'}
+        {open ? '×' : effectiveLauncherLabel ? `✦ ${effectiveLauncherLabel}` : '✦'}
       </button>
     </div>
   );
@@ -879,6 +1330,43 @@ function parseStarters(raw: string | null): string[] {
   return Array.from(new Set(items)).slice(0, 6);
 }
 
+let activeRuntime: SharedRuntime | null = null;
+let activeMountEl: HTMLElement | null = null;
+
+function registerGlobalApi() {
+  const api = Object.freeze({
+    identify(signedJwt: string) {
+      if (activeRuntime && typeof signedJwt === 'string' && signedJwt.trim().length > 0 && signedJwt.length <= 4096) {
+        activeRuntime.sessionJwt = signedJwt.trim();
+      }
+    },
+    setContext(ctx: Record<string, unknown>) {
+      if (activeRuntime && ctx && typeof ctx === 'object' && !Array.isArray(ctx)) {
+        activeRuntime.context = { ...activeRuntime.context, ...ctx };
+      }
+    },
+    open() {
+      activeRuntime?.setOpenExternal?.(true);
+    },
+    close() {
+      activeRuntime?.setOpenExternal?.(false);
+    },
+  });
+
+  if (!Object.prototype.hasOwnProperty.call(window, 'Askmink')) {
+    try {
+      Object.defineProperty(window, 'Askmink', {
+        value: api,
+        writable: false,
+        configurable: false,
+        enumerable: true,
+      });
+    } catch {
+      (window as any).Askmink = api;
+    }
+  }
+}
+
 function bootWidget() {
   let scriptEl = document.currentScript as HTMLScriptElement | null;
   if (!scriptEl) {
@@ -887,11 +1375,11 @@ function bootWidget() {
   }
   if (!scriptEl || !document.body) return;
 
-  const agentId = scriptEl.getAttribute('data-agent');
-  if (!agentId) return;
+  const rawAgentId = (scriptEl.getAttribute('data-agent') || '').trim();
+  if (!UUID_RE.test(rawAgentId)) return;
 
   const scriptSrc = scriptEl.getAttribute('src') || '';
-  let apiBase = scriptEl.getAttribute('data-api') || '';
+  let apiBase = (scriptEl.getAttribute('data-api') || '').trim();
   if (!apiBase && scriptSrc) {
     try {
       apiBase = new URL(scriptSrc, window.location.href).origin;
@@ -900,6 +1388,9 @@ function bootWidget() {
     }
   }
   if (!apiBase) apiBase = window.location.origin;
+  const safeApiOrigin = parseSafeHttpUrl(apiBase);
+  if (!safeApiOrigin) return;
+  const normalizedApiBase = new URL(safeApiOrigin).origin;
 
   const rawPos = scriptEl.getAttribute('data-position');
   const rawTheme = scriptEl.getAttribute('data-theme');
@@ -907,44 +1398,36 @@ function bootWidget() {
   const rawLabel = (scriptEl.getAttribute('data-launcher-label') || '').trim().slice(0, 40);
 
   const runtime: SharedRuntime = {
-    apiBase: apiBase.replace(/\/$/, ''),
-    agentId,
+    apiBase: normalizedApiBase,
+    agentId: rawAgentId,
     lang: normalizeLang(scriptEl.getAttribute('data-lang')),
     starters: parseStarters(scriptEl.getAttribute('data-starters')),
     position: rawPos === 'bottom-left' ? 'bottom-left' : 'bottom-right',
     theme: rawTheme === 'dark' ? 'dark' : 'light',
     radius: rawRadius === 'classic' || rawRadius === 'sharp' ? rawRadius : 'rounded',
     launcherLabel: rawLabel,
+    hasExplicitPos: Boolean(rawPos),
+    hasExplicitTheme: Boolean(rawTheme),
+    hasExplicitRadius: Boolean(rawRadius),
+    hasExplicitLabel: scriptEl.hasAttribute('data-launcher-label'),
     context: {},
   };
 
-  // Expose public window.Askmink API
-  (window as any).Askmink = {
-    identify(signedJwt: string) {
-      runtime.sessionJwt = signedJwt;
-    },
-    setContext(ctx: Record<string, unknown>) {
-      runtime.context = { ...runtime.context, ...ctx };
-    },
-    open() {
-      runtime.setOpenExternal?.(true);
-    },
-    close() {
-      runtime.setOpenExternal?.(false);
-    },
-  };
+  activeRuntime = runtime;
+  registerGlobalApi();
 
-  document.querySelectorAll('#askmink-widget-host').forEach((existing) => {
-    const prevMount = existing.shadowRoot?.querySelector('[data-am-mount="1"]');
-    if (prevMount) render(null, prevMount);
-    existing.remove();
-  });
+  if (activeMountEl) {
+    render(null, activeMountEl);
+    activeMountEl = null;
+  }
+  document.querySelectorAll('#askmink-widget-host').forEach((existing) => existing.remove());
 
   const host = document.createElement('div');
   host.id = 'askmink-widget-host';
   document.body.appendChild(host);
 
-  const shadow = host.attachShadow({ mode: 'open' });
+  // Closed Shadow DOM isolates widget DOM/chat messages from third-party scripts on the host page
+  const shadow = host.attachShadow({ mode: 'closed' });
   const style = document.createElement('style');
   style.textContent = WIDGET_CSS;
   shadow.appendChild(style);
@@ -952,6 +1435,7 @@ function bootWidget() {
   const mount = document.createElement('div');
   mount.setAttribute('data-am-mount', '1');
   shadow.appendChild(mount);
+  activeMountEl = mount;
   render(<AskminkWidgetApp runtime={runtime} />, mount);
 }
 

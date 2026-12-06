@@ -70,8 +70,11 @@ CREATE TABLE IF NOT EXISTS provider_keys (
   key_last4 TEXT NOT NULL,
   base_url TEXT,
   default_model TEXT,
+  enabled_models JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE provider_keys
+  ADD COLUMN IF NOT EXISTS enabled_models JSONB NOT NULL DEFAULT '[]'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_provider_keys_workspace ON provider_keys(workspace_id);
 
 -- Global account-level BYOK key & model configuration on workspaces
@@ -79,6 +82,8 @@ ALTER TABLE workspaces
   ADD COLUMN IF NOT EXISTS chat_provider_key_id UUID REFERENCES provider_keys(id) ON DELETE SET NULL;
 ALTER TABLE workspaces
   ADD COLUMN IF NOT EXISTS chat_model TEXT NOT NULL DEFAULT 'tencent/hy4-flash';
+ALTER TABLE workspaces
+  ADD COLUMN IF NOT EXISTS chat_reasoning_effort TEXT;
 ALTER TABLE workspaces
   ADD COLUMN IF NOT EXISTS embedding_provider_key_id UUID REFERENCES provider_keys(id) ON DELETE SET NULL;
 ALTER TABLE workspaces
@@ -112,6 +117,10 @@ CREATE INDEX IF NOT EXISTS idx_agents_workspace ON agents(workspace_id);
 
 ALTER TABLE agents
   ADD COLUMN IF NOT EXISTS starter_prompts JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE agents
+  ADD COLUMN IF NOT EXISTS chat_reasoning_effort TEXT;
+ALTER TABLE agents
+  ADD COLUMN IF NOT EXISTS require_signed_session BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- Backfill workspace-level global BYOK key/model settings from legacy per-agent columns (idempotent)
 DO $$
@@ -167,6 +176,7 @@ CREATE TABLE IF NOT EXISTS knowledge_sources (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_knowledge_sources_agent ON knowledge_sources(agent_id);
+CREATE INDEX IF NOT EXISTS idx_knowledge_sources_agent_created ON knowledge_sources(agent_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS knowledge_chunks (
   id UUID PRIMARY KEY DEFAULT uuidv7(),
@@ -183,6 +193,8 @@ CREATE TABLE IF NOT EXISTS knowledge_chunks (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_agent_dims ON knowledge_chunks(agent_id, embedding_dimensions);
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_agent_model_dims ON knowledge_chunks(agent_id, embedding_model, embedding_dimensions);
+CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_workspace_model ON knowledge_chunks(workspace_id, embedding_model);
 CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_source ON knowledge_chunks(source_id);
 CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_fts ON knowledge_chunks USING GIN (search_vector);
 
@@ -279,6 +291,8 @@ CREATE TABLE IF NOT EXISTS conversations (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_conversations_agent ON conversations(agent_id);
+CREATE INDEX IF NOT EXISTS idx_conversations_agent_updated ON conversations(agent_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_conversations_agent_status_updated ON conversations(agent_id, status, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS bookings (
   id UUID PRIMARY KEY DEFAULT uuidv7(),
@@ -296,6 +310,8 @@ CREATE TABLE IF NOT EXISTS bookings (
   CONSTRAINT bookings_valid_range CHECK (ends_at > starts_at)
 );
 CREATE INDEX IF NOT EXISTS idx_bookings_agent ON bookings(agent_id);
+CREATE INDEX IF NOT EXISTS idx_bookings_agent_starts ON bookings(agent_id, starts_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bookings_agent_status_starts ON bookings(agent_id, status, starts_at DESC);
 
 DO $$
 BEGIN
@@ -351,6 +367,8 @@ CREATE TABLE IF NOT EXISTS tickets (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_tickets_agent ON tickets(agent_id);
+CREATE INDEX IF NOT EXISTS idx_tickets_agent_created ON tickets(agent_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tickets_agent_status ON tickets(agent_id, status);
 
 CREATE TABLE IF NOT EXISTS leads (
   id UUID PRIMARY KEY DEFAULT uuidv7(),
@@ -364,6 +382,7 @@ CREATE TABLE IF NOT EXISTS leads (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_leads_agent ON leads(agent_id);
+CREATE INDEX IF NOT EXISTS idx_leads_agent_created ON leads(agent_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS outbound_webhooks (
   id UUID PRIMARY KEY DEFAULT uuidv7(),
@@ -389,9 +408,46 @@ CREATE TABLE IF NOT EXISTS usage_events (
 );
 CREATE INDEX IF NOT EXISTS idx_usage_events_agent_created ON usage_events(agent_id, created_at);
 
+CREATE TABLE IF NOT EXISTS tool_confirmations (
+  id UUID PRIMARY KEY DEFAULT uuidv7(),
+  workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  agent_id UUID NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  tool_name TEXT NOT NULL,
+  args_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_tool_confirmations_conv ON tool_confirmations(conversation_id, agent_id);
+
 ALTER TABLE agents DROP COLUMN IF EXISTS url_rules;
 ALTER TABLE conversations DROP COLUMN IF EXISTS mode;
 ALTER TABLE execution_traces DROP COLUMN IF EXISTS mode;
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_plus BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS widget_config JSONB NOT NULL DEFAULT '{"position":"bottom-right","theme":"light","launcherStyle":"icon","launcherLabel":"","cornerStyle":"rounded"}'::jsonb;
+ALTER TABLE knowledge_sources ADD COLUMN IF NOT EXISTS sync_interval TEXT NOT NULL DEFAULT 'manual';
+ALTER TABLE knowledge_sources ADD COLUMN IF NOT EXISTS max_pages INTEGER NOT NULL DEFAULT 10;
+ALTER TABLE knowledge_sources ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS rating INTEGER;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS rating_comment TEXT;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS handoff_requested_at TIMESTAMPTZ;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS feedback TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS sender_name TEXT;
+
+CREATE TABLE IF NOT EXISTS api_keys (
+  id UUID PRIMARY KEY DEFAULT uuidv7(),
+  workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  key_prefix TEXT NOT NULL,
+  key_hash TEXT NOT NULL UNIQUE,
+  scopes JSONB NOT NULL DEFAULT '["chat","read","mcp"]'::jsonb,
+  last_used_at TIMESTAMPTZ,
+  revoked_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_api_keys_workspace ON api_keys(workspace_id);
 `;
 
 export async function runMigrations(pool: Pool): Promise<void> {

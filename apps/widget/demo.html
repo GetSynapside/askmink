@@ -24,13 +24,19 @@
     </div>
     <script>
       const params = new URLSearchParams(window.location.search);
-      const agentId = params.get('agent') || 'AGENT_ID';
-      const api = params.get('api') || 'http://127.0.0.1:3000';
-      const s = document.createElement('script');
-      s.src = api + '/widget.js';
-      s.setAttribute('data-agent', agentId);
-      s.setAttribute('data-api', api);
-      document.body.appendChild(s);
+      const rawAgent = (params.get('agent') || '').trim();
+      const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const agentId = uuidRe.test(rawAgent) ? rawAgent : '';
+      const allowedApis = new Set(['http://127.0.0.1:3000', 'http://localhost:3000', window.location.origin]);
+      const requestedApi = (params.get('api') || '').trim();
+      const api = allowedApis.has(requestedApi) ? requestedApi : 'http://127.0.0.1:3000';
+      if (agentId) {
+        const s = document.createElement('script');
+        s.src = api + '/widget.js';
+        s.setAttribute('data-agent', agentId);
+        s.setAttribute('data-api', api);
+        document.body.appendChild(s);
+      }
     </script>
   </body>
 </html>

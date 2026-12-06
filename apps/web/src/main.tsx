@@ -1,14 +1,35 @@
-import { StrictMode, useEffect, useState } from 'react';
+import { lazy, StrictMode, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
-import { App } from './App';
-import { WidgetTestPage } from './components/WidgetTestPage';
-import { CloudAuthBridge } from './components/CloudAuthBridge';
+import { AskminkLogo } from './components/AskminkLogo';
+import { Spinner } from './components/ui/spinner';
 import { fetchAuthSession, type AuthSessionResponse } from './lib/api';
+
+const App = lazy(() => import('./App').then((m) => ({ default: m.App })));
+const WidgetTestPage = lazy(() =>
+  import('./components/WidgetTestPage').then((m) => ({ default: m.WidgetTestPage }))
+);
+const CloudAuthBridge = lazy(() =>
+  import('./components/CloudAuthBridge').then((m) => ({ default: m.CloudAuthBridge }))
+);
 
 const isWidgetTestRoute =
   typeof window !== 'undefined' &&
   window.location.pathname.replace(/^\/+|\/+$/g, '') === 'widget-test';
+
+function BootSplash() {
+  return (
+    <div className="min-h-screen bg-background flex flex-col items-center justify-center gap-3 p-6">
+      <div className="size-10 rounded-xl bg-white border border-border/70 flex items-center justify-center shadow-xs overflow-hidden">
+        <AskminkLogo className="size-8" />
+      </div>
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Spinner size="xs" decorative />
+        <span>Loading Askmink...</span>
+      </div>
+    </div>
+  );
+}
 
 function AppRoot() {
   const [boot, setBoot] = useState<AuthSessionResponse | null>(null);
@@ -37,24 +58,34 @@ function AppRoot() {
   }, []);
 
   if (!boot) {
-    return (
-      <div className="min-h-screen flex items-center justify-center text-xs text-muted-foreground">
-        Loading Askmink...
-      </div>
-    );
+    return <BootSplash />;
   }
 
   if (boot.mode === 'cloud' && boot.clerkPublishableKey) {
     return (
-      <CloudAuthBridge publishableKey={boot.clerkPublishableKey}>
-        <App initialSession={boot} />
-      </CloudAuthBridge>
+      <Suspense fallback={<BootSplash />}>
+        <CloudAuthBridge publishableKey={boot.clerkPublishableKey}>
+          <App initialSession={boot} />
+        </CloudAuthBridge>
+      </Suspense>
     );
   }
 
-  return <App initialSession={boot} />;
+  return (
+    <Suspense fallback={<BootSplash />}>
+      <App initialSession={boot} />
+    </Suspense>
+  );
 }
 
 createRoot(document.getElementById('root')!).render(
-  <StrictMode>{isWidgetTestRoute ? <WidgetTestPage /> : <AppRoot />}</StrictMode>
+  <StrictMode>
+    {isWidgetTestRoute ? (
+      <Suspense fallback={<BootSplash />}>
+        <WidgetTestPage />
+      </Suspense>
+    ) : (
+      <AppRoot />
+    )}
+  </StrictMode>
 );

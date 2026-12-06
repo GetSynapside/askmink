@@ -17,6 +17,45 @@ export type AIProvider = (typeof AI_PROVIDERS)[number];
 export const PROVIDER_PURPOSES = ['chat', 'embedding'] as const;
 export type ProviderPurpose = (typeof PROVIDER_PURPOSES)[number];
 
+export const REASONING_EFFORT_LEVELS = [
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const;
+export type ReasoningEffort = (typeof REASONING_EFFORT_LEVELS)[number];
+export const ReasoningEffortSchema = z.enum(REASONING_EFFORT_LEVELS);
+
+export interface ModelPricing {
+  inputPerMillion?: number | null;
+  outputPerMillion?: number | null;
+  cacheReadPerMillion?: number | null;
+  cacheWritePerMillion?: number | null;
+}
+
+export interface ModelReasoningInfo {
+  supported: boolean;
+  type?: 'effort' | 'toggle' | 'budget';
+  levels?: ReasoningEffort[];
+}
+
+export interface ModelDetails {
+  id: string;
+  name?: string;
+  description?: string;
+  contextWindow?: number | null;
+  maxOutputTokens?: number | null;
+  inputModalities?: string[];
+  outputModalities?: string[];
+  capabilities?: string[];
+  pricing?: ModelPricing | null;
+  reasoning?: ModelReasoningInfo | null;
+  freeTier?: boolean;
+}
+
 export const WEBHOOK_EVENTS = [
   'ticket.created',
   'booking.created',
@@ -32,11 +71,29 @@ export const DEFAULT_MODELS = {
 
 export const INDEXED_EMBEDDING_DIMENSIONS = [768, 1024, 1536] as const;
 
+const COMMON_WEAK_PASSWORDS = new Set([
+  '12345678',
+  '123456789',
+  '1234567890',
+  'password',
+  'password123',
+  'qwertyui',
+  'qwerty123',
+  'admin123',
+  'askmink123',
+  'letmein1',
+  'welcome1',
+]);
+
 // Strong password policy: min 8 chars (12+ recommended), max 128, all characters allowed
 export const PasswordSchema = z
   .string()
   .min(8, 'Password must be at least 8 characters long')
-  .max(128, 'Password must be at most 128 characters long');
+  .max(128, 'Password must be at most 128 characters long')
+  .refine(
+    (pw) => !COMMON_WEAK_PASSWORDS.has(pw.toLowerCase()) && !/^(.)\1+$/.test(pw),
+    'Password is too common or repetitive; choose a stronger password'
+  );
 
 export const SignupSchema = z.object({
   name: z.string().trim().min(2).max(100),
@@ -107,6 +164,21 @@ export const DEFAULT_WELCOME_BY_LANG: Record<SupportedLanguage, string> = {
   es: '¡Hola! ¿Cómo puedo ayudarte hoy?',
 };
 
+export const FREE_PLAN_LIMITS = {
+  maxMonthlyConversations: 500,
+  maxKnowledgeSources: 50,
+  maxTeamMembers: 3,
+} as const;
+
+export const WidgetAppearanceConfigSchema = z.object({
+  position: z.enum(['bottom-right', 'bottom-left']).default('bottom-right'),
+  theme: z.enum(['light', 'dark']).default('light'),
+  launcherStyle: z.enum(['icon', 'pill']).default('icon'),
+  launcherLabel: z.string().trim().max(40).default(''),
+  cornerStyle: z.enum(['rounded', 'classic', 'sharp']).default('rounded'),
+});
+export type WidgetAppearanceConfig = z.infer<typeof WidgetAppearanceConfigSchema>;
+
 export const CreateAgentSchema = z.object({
   name: z.string().trim().min(2).max(100),
   description: z.string().max(500).optional().default(''),
@@ -114,24 +186,38 @@ export const CreateAgentSchema = z.object({
   systemPrompt: z.string().max(8000).default(DEFAULT_SYSTEM_PROMPTS_BY_LANG.en),
   welcomeMessage: z.string().max(500).default(DEFAULT_WELCOME_BY_LANG.en),
   starterPrompts: z.array(z.string().trim().min(1).max(200)).max(6).default([]),
-  allowedDomains: z.array(z.string().trim().min(1).max(255)).default([...DEFAULT_ALLOWED_DOMAINS]),
+  allowedDomains: z
+    .array(z.string().trim().min(1).max(255).refine(isValidHttpUrl, 'Allowed domain must be a valid http(s) origin'))
+    .default([...DEFAULT_ALLOWED_DOMAINS]),
   maxMessagesPerConversation: z.number().int().min(5).max(500).default(50),
+  requireSignedSession: z.boolean().default(false),
   showBranding: z.boolean().default(true),
   primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#2563EB'),
+  widgetConfig: WidgetAppearanceConfigSchema.optional(),
+  chatProviderKeyId: z.string().uuid().nullable().optional(),
+  chatModel: z.string().trim().min(1).max(200).optional(),
+  chatReasoningEffort: ReasoningEffortSchema.nullable().optional(),
+  embeddingProviderKeyId: z.string().uuid().nullable().optional(),
+  embeddingModel: z.string().trim().min(1).max(200).optional(),
 });
 
-export const UpdateAgentSchema = CreateAgentSchema.partial();
+export const UpdateAgentSchema = CreateAgentSchema.partial().extend({
+  confirmReindex: z.boolean().optional(),
+});
 
 export const UpdateAccountAiSettingsSchema = z.object({
   chatProviderKeyId: z.string().uuid().nullable().optional(),
   chatModel: z.string().trim().min(1).max(200).optional(),
+  chatReasoningEffort: ReasoningEffortSchema.nullable().optional(),
   embeddingProviderKeyId: z.string().uuid().nullable().optional(),
   embeddingModel: z.string().trim().min(1).max(200).optional(),
   confirmReindex: z.boolean().optional(),
 });
 
 export const UpdateAccountSettingsSchema = z.object({
-  allowedDomains: z.array(z.string().trim().min(1).max(255)).max(100),
+  allowedDomains: z
+    .array(z.string().trim().min(1).max(255).refine(isValidHttpUrl, 'Allowed domain must be a valid http(s) origin'))
+    .max(100),
 });
 
 export const UpdateAccountProfileSchema = z.object({
@@ -149,13 +235,46 @@ export const CreateProviderKeySchema = z.object({
   purpose: z.enum(PROVIDER_PURPOSES),
   label: z.string().trim().min(2).max(100),
   apiKey: z.string().trim().min(1).max(1000),
-  baseUrl: z.string().url().max(500).optional().or(z.literal('')),
+  baseUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .refine((v) => v === '' || isValidHttpUrl(v), 'Must be a valid http:// or https:// URL')
+    .optional(),
   defaultModel: z.string().trim().max(200).optional(),
+  enabledModels: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
   activate: z.boolean().optional(),
 });
 
+export const UpdateProviderKeySchema = z.object({
+  label: z.string().trim().min(2).max(100).optional(),
+  apiKey: z.string().trim().min(1).max(1000).optional(),
+  baseUrl: z
+    .union([
+      z.literal(''),
+      z.null(),
+      z.string().trim().max(500).refine(isValidHttpUrl, 'Must be a valid http:// or https:// URL'),
+    ])
+    .optional(),
+  defaultModel: z.string().trim().min(1).max(200).optional(),
+  enabledModels: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
+});
+
+export const DiscoverProviderModelsSchema = z.object({
+  provider: z.enum(AI_PROVIDERS),
+  purpose: z.enum(PROVIDER_PURPOSES),
+  apiKey: z.string().trim().min(1).max(1000).optional(),
+  keyId: z.string().uuid().optional(),
+  baseUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .refine((v) => v === '' || isValidHttpUrl(v), 'Must be a valid http:// or https:// URL')
+    .optional(),
+});
+
 type GlobalWithURL = typeof globalThis & {
-  URL?: new (input: string) => { protocol: string; hostname?: string };
+  URL?: new (input: string) => { protocol: string; hostname?: string; username?: string; password?: string };
 };
 
 function isValidHttpUrl(value: string): boolean {
@@ -166,13 +285,25 @@ function isValidHttpUrl(value: string): boolean {
   if (typeof URLCtor === 'function') {
     try {
       const parsed = new URLCtor(value);
-      return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+      return (
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        Boolean(parsed.hostname) &&
+        !parsed.username &&
+        !parsed.password
+      );
     } catch {
       return false;
     }
   }
   return /^https?:\/\/[^/\s]+/i.test(value);
 }
+
+const HttpUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(1000)
+  .refine(isValidHttpUrl, 'Must be a valid http:// or https:// URL without credentials');
 
 export const OptionalHttpSourceUrlSchema = z
   .union([
@@ -192,17 +323,27 @@ export const CreateKnowledgeTextSchema = z.object({
   sourceUrl: OptionalHttpSourceUrlSchema,
 });
 
+export const KNOWLEDGE_SYNC_INTERVALS = ['manual', 'daily', 'weekly'] as const;
+export type KnowledgeSyncInterval = (typeof KNOWLEDGE_SYNC_INTERVALS)[number];
+
 export const UpdateKnowledgeSourceSchema = z.object({
   title: z.string().trim().min(2).max(200).optional(),
   content: z.string().trim().min(10).max(200_000).optional(),
   sourceUrl: OptionalHttpSourceUrlSchema,
+  syncInterval: z.enum(KNOWLEDGE_SYNC_INTERVALS).optional(),
 });
 
 export const CreateKnowledgeUrlSchema = z.object({
-  url: z.string().url().max(1000),
+  url: HttpUrlSchema,
   title: z.string().trim().max(200).optional(),
   crawlType: z.enum(['url', 'sitemap', 'llms_txt']).default('url'),
   maxPages: z.number().int().min(1).max(50).default(10),
+  syncInterval: z.enum(KNOWLEDGE_SYNC_INTERVALS).default('manual'),
+});
+
+export const DebugKnowledgeSchema = z.object({
+  query: z.string().trim().min(1).max(1000),
+  limit: z.number().int().min(1).max(20).default(6),
 });
 
 export const HttpToolParamSchema = z.object({
@@ -222,7 +363,7 @@ export const CreateToolSchema = z.object({
   name: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{1,63}$/),
   description: z.string().trim().min(5).max(1000),
   method: z.enum(['GET', 'POST', 'PUT', 'PATCH']).default('GET'),
-  url: z.string().url().max(1000),
+  url: HttpUrlSchema,
   headers: z.record(z.string(), z.string()).default({}),
   parameters: z.array(HttpToolParamSchema).default([]),
   requiresConfirmation: z.boolean().default(false),
@@ -238,7 +379,7 @@ export const TestToolSchema = z.object({
 
 export const CreateMcpServerSchema = z.object({
   name: z.string().trim().min(2).max(100),
-  url: z.string().url().max(1000),
+  url: HttpUrlSchema,
   headers: z.record(z.string(), z.string()).default({}),
   enabled: z.boolean().default(true),
 });
@@ -247,8 +388,13 @@ export const CreateProductSchema = z.object({
   name: z.string().trim().min(2).max(150),
   description: z.string().trim().min(5).max(1000),
   priceLabel: z.string().trim().min(1).max(60),
-  checkoutUrl: z.string().url().max(1000),
-  imageUrl: z.string().url().max(1000).optional().or(z.literal('')),
+  checkoutUrl: HttpUrlSchema,
+  imageUrl: z
+    .string()
+    .trim()
+    .max(1000)
+    .refine((v) => v === '' || isValidHttpUrl(v), 'Must be a valid http:// or https:// URL')
+    .optional(),
   badge: z.string().trim().max(40).optional().default(''),
   active: z.boolean().default(true),
 });
@@ -264,24 +410,36 @@ export const AvailabilityRuleSchema = z.object({
   enabled: z.boolean().default(true),
 });
 
-export const AvailabilityBlockSchema = z.object({
-  startsAt: z.string().datetime(),
-  endsAt: z.string().datetime(),
-  reason: z.string().max(255).optional().default(''),
-});
+export const AvailabilityBlockSchema = z
+  .object({
+    startsAt: z.string().datetime(),
+    endsAt: z.string().datetime(),
+    reason: z.string().max(255).optional().default(''),
+  })
+  .refine((d) => new Date(d.endsAt) > new Date(d.startsAt), {
+    message: 'Block end time must be after start time',
+    path: ['endsAt'],
+  });
 
-export const CreateBookingSchema = z.object({
-  conversationId: z.string().uuid().optional(),
-  visitorName: z.string().trim().min(2).max(120),
-  visitorEmail: z.string().trim().email().max(255).toLowerCase(),
-  startsAt: z.string().datetime(),
-  endsAt: z.string().datetime(),
-  timezone: z.string().min(2).max(100).default('UTC'),
-  notes: z.string().max(2000).optional().default(''),
-});
+export const CreateBookingSchema = z
+  .object({
+    conversationId: z.string().uuid().optional(),
+    conversationToken: z.string().min(16).max(512).optional(),
+    visitorName: z.string().trim().min(2).max(120),
+    visitorEmail: z.string().trim().email().max(255).toLowerCase(),
+    startsAt: z.string().datetime(),
+    endsAt: z.string().datetime(),
+    timezone: z.string().min(2).max(100).default('UTC'),
+    notes: z.string().max(2000).optional().default(''),
+  })
+  .refine((d) => new Date(d.endsAt) > new Date(d.startsAt), {
+    message: 'Booking end time must be after start time',
+    path: ['endsAt'],
+  });
 
 export const CreateTicketSchema = z.object({
   conversationId: z.string().uuid().optional(),
+  conversationToken: z.string().min(16).max(512).optional(),
   visitorEmail: z.string().trim().email().max(255).toLowerCase(),
   subject: z.string().trim().min(3).max(200),
   summary: z.string().trim().min(5).max(4000),
@@ -295,6 +453,7 @@ export const UpdateTicketSchema = z.object({
 
 export const CreateLeadSchema = z.object({
   conversationId: z.string().uuid().optional(),
+  conversationToken: z.string().min(16).max(512).optional(),
   name: z.string().trim().max(120).optional().default(''),
   email: z.string().trim().email().max(255).toLowerCase(),
   interest: z.string().max(500).optional().default(''),
@@ -302,7 +461,7 @@ export const CreateLeadSchema = z.object({
 });
 
 export const CreateWebhookSchema = z.object({
-  url: z.string().url().max(1000),
+  url: HttpUrlSchema,
   secret: z.string().min(16).max(256),
   events: z.array(z.enum(WEBHOOK_EVENTS)).min(1),
   active: z.boolean().default(true),
@@ -310,12 +469,17 @@ export const CreateWebhookSchema = z.object({
 
 export const WidgetChatRequestSchema = z.object({
   conversationId: z.string().uuid().optional(),
+  conversationToken: z.string().min(16).max(512).optional(),
   message: z.string().trim().min(1).max(4000),
   pageUrl: z.string().max(2000).optional().default('/'),
   language: z.enum(SUPPORTED_LANGUAGES).optional(),
   sessionJwt: z.string().max(4096).optional(),
-  context: z.record(z.string(), z.unknown()).optional().default({}),
-  confirmedToolCallId: z.string().optional(),
+  context: z
+    .record(z.string(), z.unknown())
+    .refine((obj) => JSON.stringify(obj).length <= 4096, 'Context payload exceeds 4KB limit')
+    .optional()
+    .default({}),
+  confirmedToolCallId: z.string().uuid().optional(),
 });
 
 export interface Citation {
@@ -381,3 +545,30 @@ export interface MessagePart {
   toolName?: string;
   toolResult?: unknown;
 }
+
+export const WidgetFeedbackSchema = z.object({
+  conversationId: z.string().uuid(),
+  conversationToken: z.string().min(16).max(512),
+  messageId: z.string().uuid().optional(),
+  feedback: z.enum(['up', 'down']).optional(),
+  rating: z.number().int().min(1).max(5).optional(),
+  ratingComment: z.string().trim().max(1000).optional(),
+});
+
+export const WidgetHandoffSchema = z.object({
+  conversationId: z.string().uuid(),
+  conversationToken: z.string().min(16).max(512),
+  visitorName: z.string().trim().max(120).optional(),
+  visitorEmail: z.string().trim().email().max(255).optional(),
+  reason: z.string().trim().max(1000).optional(),
+});
+
+export const HumanReplySchema = z.object({
+  content: z.string().trim().min(1).max(5000),
+  resolve: z.boolean().optional(),
+});
+
+export const CreateApiKeySchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  scopes: z.array(z.enum(['chat', 'knowledge', 'read', 'write', 'mcp'])).min(1).default(['chat', 'read', 'mcp']),
+});

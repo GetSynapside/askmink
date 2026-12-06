@@ -1,9 +1,8 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { CheckCircle2, Eye, EyeOff, Globe, Mail, ShieldAlert, UserPlus } from 'lucide-react';
-import { SignIn, SignUp } from '@clerk/clerk-react';
 import type { SupportedLanguage } from '@askmink/shared';
 import { apiRequest, setActiveWorkspaceId, type WorkspaceSummary } from '@/lib/api';
-import { useCloudAuth } from '@/components/CloudAuthBridge';
+import { useCloudAuth } from '@/lib/cloud-auth';
 import { AskminkLogo } from '@/components/AskminkLogo';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -11,7 +10,13 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+
+const ClerkAuthCard = lazy(() =>
+  import('@/components/ClerkAuthCard').then((m) => ({ default: m.ClerkAuthCard }))
+);
 
 interface InvitePreview {
   valid: boolean;
@@ -19,7 +24,6 @@ interface InvitePreview {
   workspaceName?: string;
   role?: 'admin' | 'member';
   emailRestricted?: boolean;
-  email?: string | null;
   maskedEmail?: string | null;
   expiresAt?: string;
   mode?: 'self-hosted' | 'cloud';
@@ -69,9 +73,6 @@ export function InviteAcceptScreen({
       .then((res) => {
         if (cancelled) return;
         setPreview(res);
-        if (res.email) {
-          setEmail(res.email);
-        }
       })
       .catch((err) => {
         if (cancelled) return;
@@ -240,29 +241,9 @@ export function InviteAcceptScreen({
           </div>
 
           <div className="w-full flex justify-center">
-            {clerkTab === 'signup' ? (
-              <SignUp
-                routing="virtual"
-                appearance={{
-                  variables: { borderRadius: '0.875rem' },
-                  elements: {
-                    rootBox: 'w-full',
-                    cardBox: 'w-full shadow-md border border-border/70 rounded-2xl',
-                  },
-                }}
-              />
-            ) : (
-              <SignIn
-                routing="virtual"
-                appearance={{
-                  variables: { borderRadius: '0.875rem' },
-                  elements: {
-                    rootBox: 'w-full',
-                    cardBox: 'w-full shadow-md border border-border/70 rounded-2xl',
-                  },
-                }}
-              />
-            )}
+            <Suspense fallback={<Skeleton className="h-[380px] w-full rounded-2xl" />}>
+              <ClerkAuthCard mode={clerkTab} />
+            </Suspense>
           </div>
         </main>
       </div>
@@ -318,8 +299,23 @@ export function InviteAcceptScreen({
 
         <CardContent className="p-6">
           {loading ? (
-            <div className="py-8 text-center text-xs text-muted-foreground">
-              {t.inviteValidating || 'Validating invitation link...'}
+            <div className="space-y-4 py-2" aria-busy="true">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Spinner size="xs" decorative />
+                <span>{t.inviteValidating || 'Validating invitation link...'}</span>
+              </div>
+              <div className="rounded-xl border border-border bg-muted/40 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <Skeleton className="h-4 w-40" />
+                  <Skeleton className="h-4 w-14 rounded-full" />
+                </div>
+                <Skeleton className="h-3 w-full" />
+              </div>
+              <div className="space-y-3">
+                <Skeleton className="h-9 w-full" />
+                <Skeleton className="h-9 w-full" />
+                <Skeleton className="h-9 w-full" />
+              </div>
             </div>
           ) : !preview?.valid ? (
             <div className="space-y-4 text-center py-2">
@@ -368,8 +364,9 @@ export function InviteAcceptScreen({
               {appMode === 'cloud' ? (
                 <div className="space-y-4">
                   {!cloudAuth.isLoaded ? (
-                    <div className="py-4 text-center text-xs text-muted-foreground">
-                      {t.loadingApp || 'Loading...'}
+                    <div className="py-4 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                      <Spinner size="xs" decorative />
+                      <span>{t.loadingApp || 'Loading...'}</span>
                     </div>
                   ) : !cloudAuth.isSignedIn ? (
                     <>
@@ -387,33 +384,9 @@ export function InviteAcceptScreen({
                         </TabsList>
                       </Tabs>
                       <div className="flex justify-center">
-                        {clerkTab === 'signup' ? (
-                          <SignUp
-                            routing="virtual"
-                            appearance={{
-                              elements: {
-                                rootBox: 'w-full',
-                                cardBox: 'shadow-none w-full',
-                                card: 'shadow-none border-0 p-0 bg-transparent',
-                                header: 'hidden',
-                                footer: 'hidden',
-                              },
-                            }}
-                          />
-                        ) : (
-                          <SignIn
-                            routing="virtual"
-                            appearance={{
-                              elements: {
-                                rootBox: 'w-full',
-                                cardBox: 'shadow-none w-full',
-                                card: 'shadow-none border-0 p-0 bg-transparent',
-                                header: 'hidden',
-                                footer: 'hidden',
-                              },
-                            }}
-                          />
-                        )}
+                        <Suspense fallback={<Skeleton className="h-[260px] w-full rounded-xl" />}>
+                          <ClerkAuthCard mode={clerkTab} borderless />
+                        </Suspense>
                       </div>
                     </>
                   ) : (
@@ -430,10 +403,16 @@ export function InviteAcceptScreen({
                         onClick={handleAcceptCloud}
                         className="w-full"
                       >
-                        <CheckCircle2 className="size-4 mr-1.5" aria-hidden="true" />
-                        {busy
-                          ? t.authPleaseWait || 'Please wait...'
-                          : t.inviteAcceptBtn || 'Accept Invitation & Join Workspace'}
+                        {busy ? (
+                          <Spinner size="xs" decorative />
+                        ) : (
+                          <CheckCircle2 className="size-4 mr-1.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {busy
+                            ? t.authPleaseWait || 'Please wait...'
+                            : t.inviteAcceptBtn || 'Accept Invitation & Join Workspace'}
+                        </span>
                       </Button>
                     </>
                   )}
@@ -463,10 +442,10 @@ export function InviteAcceptScreen({
                       autoComplete="email"
                       autoCapitalize="none"
                       spellCheck={false}
+                      placeholder={preview.emailRestricted && preview.maskedEmail ? preview.maskedEmail : undefined}
                       className="h-9 text-sm"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      disabled={Boolean(preview.emailRestricted && preview.email)}
                       required
                     />
                   </div>
@@ -518,9 +497,12 @@ export function InviteAcceptScreen({
                   )}
 
                   <Button type="submit" size="lg" disabled={busy} className="w-full">
-                    {busy
-                      ? t.authPleaseWait
-                      : t.inviteCreateAccountBtn || 'Create Account & Join Workspace'}
+                    {busy && <Spinner size="xs" decorative />}
+                    <span>
+                      {busy
+                        ? t.authPleaseWait
+                        : t.inviteCreateAccountBtn || 'Create Account & Join Workspace'}
+                    </span>
                   </Button>
                 </form>
               )}

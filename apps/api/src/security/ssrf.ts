@@ -23,26 +23,57 @@ function isInCidr4(ipInt: number, baseIp: string, prefix: number): boolean {
   return (ipInt & mask) === (baseInt & mask);
 }
 
+function parseIpv6Hextets(ip: string): Uint16Array | null {
+  if (!ip || ip.includes('%')) return null;
+  let working = ip;
+
+  // Handle embedded IPv4 suffix (e.g. ::ffff:127.0.0.1 or 0:0:0:0:0:ffff:127.0.0.1)
+  const lastColon = working.lastIndexOf(':');
+  if (lastColon !== -1 && working.slice(lastColon + 1).includes('.')) {
+    const ipv4Part = working.slice(lastColon + 1);
+    const v4Int = ipv4ToInt(ipv4Part);
+    if (v4Int < 0) return null;
+    const hi = ((v4Int >>> 16) & 0xffff).toString(16);
+    const lo = (v4Int & 0xffff).toString(16);
+    working = `${working.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+
+  const dblParts = working.split('::');
+  if (dblParts.length > 2) return null;
+
+  const parseGroups = (seg: string): number[] | null => {
+    if (!seg) return [];
+    const parts = seg.split(':');
+    const out: number[] = [];
+    for (const p of parts) {
+      if (!/^[0-9a-f]{1,4}$/i.test(p)) return null;
+      out.push(parseInt(p, 16));
+    }
+    return out;
+  };
+
+  let groups: number[];
+  if (dblParts.length === 2) {
+    const left = parseGroups(dblParts[0]!);
+    const right = parseGroups(dblParts[1]!);
+    if (!left || !right || left.length + right.length >= 8) return null;
+    const zeros = new Array<number>(8 - left.length - right.length).fill(0);
+    groups = [...left, ...zeros, ...right];
+  } else {
+    const parsed = parseGroups(working);
+    if (!parsed || parsed.length !== 8) return null;
+    groups = parsed;
+  }
+
+  return Uint16Array.from(groups);
+}
+
+function hextetsToIpv4(hi: number, lo: number): string {
+  return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+}
+
 export function isPrivateOrReservedIp(ip: string): boolean {
   const normalized = ip.trim().toLowerCase();
-
-  // Handle IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1)
-  if (normalized.startsWith('::ffff:')) {
-    const mapped = normalized.slice(7);
-    if (net.isIPv4(mapped)) {
-      return isPrivateOrReservedIp(mapped);
-    }
-    const hexParts = mapped.split(':');
-    if (hexParts.length === 2) {
-      const hi = parseInt(hexParts[0]!, 16);
-      const lo = parseInt(hexParts[1]!, 16);
-      if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
-        const ipv4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
-        return isPrivateOrReservedIp(ipv4);
-      }
-    }
-    return true;
-  }
 
   if (net.isIPv4(normalized)) {
     const ipInt = ipv4ToInt(normalized);
@@ -67,16 +98,40 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   }
 
   if (net.isIPv6(normalized)) {
-    if (normalized === '::' || normalized === '::1') return true;
-    // fc00::/7 (Unique Local), fe80::/10 (Link-local), ff00::/8 (Multicast)
+    const h = parseIpv6Hextets(normalized);
+    if (!h) return true;
+
+    const allZeroPrefix6 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
+    // :: (unspecified) and ::1 (loopback)
+    if (allZeroPrefix6 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) {
+      return true;
+    }
+    // ::ffff:0:0/96 (IPv4-mapped) or ::/96 (IPv4-compatible) in any expanded or compressed form
+    if (allZeroPrefix6 && (h[5] === 0xffff || h[5] === 0)) {
+      return isPrivateOrReservedIp(hextetsToIpv4(h[6]!, h[7]!));
+    }
+    // 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64)
+    if (h[0] === 0x0064 && h[1] === 0xff9b && (h[2] === 0 || h[2] === 1)) {
+      return true;
+    }
+    // 100::/64 (Discard-Only)
+    if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) {
+      return true;
+    }
+    // 2001::/32 (Teredo), 2001:2::/48 (Benchmarking), 2001:db8::/32 (Documentation)
+    if (h[0] === 0x2001 && (h[1] === 0x0000 || (h[1] === 0x0002 && h[2] === 0x0000) || h[1] === 0x0db8)) {
+      return true;
+    }
+    // 2002::/16 (6to4 encapsulating IPv4)
+    if (h[0] === 0x2002) {
+      return isPrivateOrReservedIp(hextetsToIpv4(h[1]!, h[2]!));
+    }
+    // fc00::/7 (Unique Local), fe80::/10 (Link-local), fec0::/10 (Site-local), ff00::/8 (Multicast)
     if (
-      normalized.startsWith('fc') ||
-      normalized.startsWith('fd') ||
-      normalized.startsWith('fe8') ||
-      normalized.startsWith('fe9') ||
-      normalized.startsWith('fea') ||
-      normalized.startsWith('feb') ||
-      normalized.startsWith('ff')
+      (h[0]! & 0xfe00) === 0xfc00 ||
+      (h[0]! & 0xffc0) === 0xfe80 ||
+      (h[0]! & 0xffc0) === 0xfec0 ||
+      (h[0]! & 0xff00) === 0xff00
     ) {
       return true;
     }
@@ -100,9 +155,14 @@ export function validateOutboundUrl(rawUrl: string, allowLoopbackForTest = false
   if (parsed.username || parsed.password) {
     throw new SsrfBlockedError('Credentials in URL are not allowed');
   }
-  const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
   if (!allowLoopbackForTest) {
-    if (hostname === 'localhost' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
+    if (
+      hostname === 'localhost' ||
+      hostname.endsWith('.localhost') ||
+      hostname.endsWith('.local') ||
+      hostname.endsWith('.internal')
+    ) {
       throw new SsrfBlockedError(`Blocked internal hostname: ${hostname}`);
     }
     if (net.isIP(hostname) && isPrivateOrReservedIp(hostname)) {
@@ -217,4 +277,59 @@ export async function safeFetch(
     clearTimeout(timer);
     await dispatcher.close();
   }
+}
+
+let sharedSafeDispatcher: Agent | null = null;
+let sharedTestSafeDispatcher: Agent | null = null;
+const initialGlobalFetch = globalThis.fetch;
+
+function getSharedSafeDispatcher(allowLoopback: boolean): Agent {
+  if (allowLoopback) {
+    if (!sharedTestSafeDispatcher) {
+      sharedTestSafeDispatcher = createSafeDispatcher({ allowLoopbackForTest: true });
+    }
+    return sharedTestSafeDispatcher;
+  }
+  if (!sharedSafeDispatcher) {
+    sharedSafeDispatcher = createSafeDispatcher({ allowLoopbackForTest: false });
+  }
+  return sharedSafeDispatcher;
+}
+
+/**
+ * Standard fetch-compatible wrapper enforcing anti-SSRF URL validation, DNS resolution
+ * checks against private/reserved IPv4/IPv6 ranges, and manual redirect blocking.
+ */
+export function createSsrfSafeFetch(options?: { allowLoopbackForTest?: boolean }): typeof fetch {
+  const allowLoopback = options?.allowLoopbackForTest ?? false;
+  const dispatcher = getSharedSafeDispatcher(allowLoopback);
+
+  return async (input, init) => {
+    const rawUrl =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const parsed = validateOutboundUrl(rawUrl, allowLoopback);
+
+    // Allow Vitest global fetch mocks in test mode while still enforcing validateOutboundUrl
+    if (process.env.NODE_ENV === 'test' && globalThis.fetch !== initialGlobalFetch) {
+      return globalThis.fetch(parsed.toString(), init);
+    }
+
+    const undiciInit: UndiciRequestInit = {
+      method: init?.method,
+      headers: init?.headers as UndiciRequestInit['headers'],
+      body: init?.body as UndiciRequestInit['body'],
+      signal: init?.signal ?? undefined,
+      redirect: 'manual',
+      dispatcher,
+    };
+    const res = await undiciFetch(parsed.toString(), undiciInit);
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (location) {
+        validateOutboundUrl(new URL(location, parsed).toString(), allowLoopback);
+      }
+      throw new SsrfBlockedError(`Outbound HTTP redirect blocked (${res.status})`);
+    }
+    return res as unknown as Response;
+  };
 }

@@ -195,7 +195,9 @@ export function WidgetTestPage() {
     const raw = initialParams.get('lang');
     return raw === 'en' || raw === 'pt' || raw === 'es' ? raw : null;
   }, [initialParams]);
-  const initialAgentId = initialParams.get('agent') || '';
+  const rawInitialAgent = (initialParams.get('agent') || '').trim();
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const initialAgentId = uuidRe.test(rawInitialAgent) ? rawInitialAgent : '';
   const savedPrefs = useMemo(
     () => (initialAgentId ? readSavedWidgetPrefs(initialAgentId) : null),
     [initialAgentId]
@@ -226,7 +228,7 @@ export function WidgetTestPage() {
   }, [lang, ui.title]);
 
   useEffect(() => {
-    if (!agentId) {
+    if (!agentId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(agentId)) {
       setScriptStatus('idle');
       return;
     }
@@ -272,7 +274,7 @@ export function WidgetTestPage() {
   function handleLoadAgent(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = agentInput.trim();
-    if (!trimmed) return;
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)) return;
     setAgentId(trimmed);
     const params = new URLSearchParams(window.location.search);
     params.set('agent', trimmed);
