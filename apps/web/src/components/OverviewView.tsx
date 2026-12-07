@@ -6,6 +6,7 @@ import {
   Calendar,
   CalendarClock,
   Check,
+  ChevronRight,
   Gauge,
   LifeBuoy,
   Lock,
@@ -13,6 +14,7 @@ import {
   Paintbrush,
   Sparkles,
   Users,
+  X,
 } from 'lucide-react';
 import {
   DEFAULT_SYSTEM_PROMPTS_BY_LANG,
@@ -56,14 +58,19 @@ const STARTER_PROMPTS_SET = new Set<string>([
   ),
 ]);
 
-function readDismissedChecklistIds(agentId: string): string[] {
+function readManualChecklistOverrides(agentId: string): Record<string, boolean> {
   try {
-    const raw = localStorage.getItem(`askmink_checklist_dismissed_${agentId}`);
-    if (!raw) return [];
+    const raw = localStorage.getItem(`askmink_checklist_manual_${agentId}`);
+    if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, boolean> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (typeof val === 'boolean') result[key] = val;
+    }
+    return result;
   } catch {
-    return [];
+    return {};
   }
 }
 
@@ -97,8 +104,8 @@ export function OverviewView({
       return false;
     }
   });
-  const [dismissedChecklistIds, setDismissedChecklistIds] = useState<string[]>(() =>
-    readDismissedChecklistIds(agent.id)
+  const [manualChecklistOverrides, setManualChecklistOverrides] = useState<Record<string, boolean>>(
+    () => readManualChecklistOverrides(agent.id)
   );
 
   useEffect(() => {
@@ -107,7 +114,7 @@ export function OverviewView({
     } catch {
       setChecklistHidden(false);
     }
-    setDismissedChecklistIds(readDismissedChecklistIds(agent.id));
+    setManualChecklistOverrides(readManualChecklistOverrides(agent.id));
   }, [agent.id]);
 
   const kpis = overview?.kpis ?? { conversations: 0, openTickets: 0, bookings: 0, leads: 0 };
@@ -153,100 +160,73 @@ export function OverviewView({
   const activeEmbeddingModel = aiStatus.embeddingModel || agent.embeddingModel || '';
   const aiReady = aiStatus.gateway || (aiStatus.keys > 0 && Boolean(activeChatModel));
 
-  const checklistItems = [
+  const rawChecklistItems = [
     {
       id: 'ai',
       label: t.checkItemAi,
-      desc: t.checkItemAiDesc,
-      cta: t.checkItemAiCta,
-      priority: 'required' as const,
+      manualToggle: false,
       blocked: false,
-      done: aiReady,
+      autoDone: aiReady,
       onClick: () => onNavigate('account/byok'),
     },
     {
       id: 'agent',
       label: t.checkItemAgent,
-      desc: t.checkItemAgentDesc,
-      cta: t.checkItemAgentCta,
-      priority: 'recommended' as const,
+      manualToggle: true,
       blocked: false,
-      done: behaviorDone,
+      autoDone: behaviorDone,
       onClick: () => onNavigate('behavior'),
-    },
-    {
-      id: 'test',
-      label: t.checkItemTest,
-      desc: t.checkItemTestDesc,
-      cta: t.checkItemTestCta,
-      priority: 'required' as const,
-      blocked: !aiReady,
-      done: usage.turns > 0 || kpis.conversations > 0,
-      onClick: () => onNavigate('playground'),
-    },
-    {
-      id: 'embed',
-      label: t.checkItemEmbed,
-      desc: t.checkItemEmbedDesc,
-      cta: t.checkItemEmbedCta,
-      priority: 'required' as const,
-      blocked: !aiReady,
-      done: embedCopied,
-      onClick: () => onOpenEmbed(),
     },
     {
       id: 'knowledge',
       label: t.checkItemKnowledge,
-      desc: t.checkItemKnowledgeDesc,
-      cta: t.checkItemKnowledgeCta,
-      priority: 'optional' as const,
+      manualToggle: true,
       blocked: false,
-      done: knowledge.total > 0,
+      autoDone: knowledge.total > 0,
       onClick: () => onNavigate('knowledge'),
     },
     {
       id: 'widget',
       label: t.checkItemWidget,
-      desc: t.checkItemWidgetDesc,
-      cta: t.checkItemWidgetCta,
-      priority: 'optional' as const,
+      manualToggle: true,
       blocked: false,
-      done: widgetCustomized,
+      autoDone: widgetCustomized,
       onClick: () => onNavigate('widget'),
     },
+    {
+      id: 'test',
+      label: t.checkItemTest,
+      manualToggle: true,
+      blocked: !aiReady,
+      autoDone: usage.turns > 0 || kpis.conversations > 0,
+      onClick: () => onNavigate('playground'),
+    },
+    {
+      id: 'embed',
+      label: t.checkItemEmbed,
+      manualToggle: false,
+      blocked: !aiReady,
+      autoDone: embedCopied,
+      onClick: () => onOpenEmbed(),
+    },
   ];
-  const visibleChecklistItems = checklistItems.filter(
-    (item) => !(item.priority === 'optional' && dismissedChecklistIds.includes(item.id))
-  );
-  const hasDismissedOptional = checklistItems.some(
-    (item) => item.priority === 'optional' && dismissedChecklistIds.includes(item.id)
-  );
-  const checklistDoneCount = visibleChecklistItems.filter((i) => i.done).length;
-  const checklistProgressPct =
-    visibleChecklistItems.length > 0
-      ? Math.round((checklistDoneCount / visibleChecklistItems.length) * 100)
-      : 100;
+  const checklistItems = rawChecklistItems.map((item) => ({
+    ...item,
+    done: item.manualToggle ? (manualChecklistOverrides[item.id] ?? item.autoDone) : item.autoDone,
+  }));
+  const checklistDoneCount = checklistItems.filter((i) => i.done).length;
+  const checklistProgressPct = Math.round((checklistDoneCount / checklistItems.length) * 100);
 
-  function dismissChecklistItem(itemId: string) {
-    setDismissedChecklistIds((prev) => {
-      if (prev.includes(itemId)) return prev;
-      const next = [...prev, itemId];
+  function toggleManualChecklistItem(itemId: string, currentDone: boolean) {
+    setManualChecklistOverrides((prev) => {
+      const next = { ...prev, [itemId]: !currentDone };
       try {
-        localStorage.setItem(`askmink_checklist_dismissed_${agent.id}`, JSON.stringify(next));
+        localStorage.setItem(`askmink_checklist_manual_${agent.id}`, JSON.stringify(next));
       } catch {
         // Ignore storage errors
       }
       return next;
     });
-  }
-
-  function restoreDismissedChecklistItems() {
-    setDismissedChecklistIds([]);
-    try {
-      localStorage.removeItem(`askmink_checklist_dismissed_${agent.id}`);
-    } catch {
-      // Ignore storage errors
-    }
   }
 
   function toggleChecklistHidden(next: boolean) {
@@ -284,13 +264,13 @@ export function OverviewView({
             </div>
 
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
-              {checklistHidden && checklistDoneCount < visibleChecklistItems.length && (
+              {checklistHidden && checklistDoneCount < checklistItems.length && (
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() => toggleChecklistHidden(false)}
                 >
-                  {t.checklistShow} ({checklistDoneCount}/{visibleChecklistItems.length})
+                  {t.checklistShow} ({checklistDoneCount}/{checklistItems.length})
                 </Button>
               )}
               <Button type="button" variant="outline" onClick={() => onNavigate('widget')}>
@@ -310,96 +290,102 @@ export function OverviewView({
                 'grid grid-cols-1 lg:grid-cols-[minmax(270px,3fr)_minmax(0,7fr)] gap-5 items-start'
             )}
           >
-            {/* Left 30% Column: Vertical Priority Launch Checklist */}
+            {/* Left 30% Column: Essential Launch Checklist */}
             {!checklistHidden && (
-              <Card className="p-4 space-y-3.5 lg:sticky lg:top-6">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h2 className="text-sm font-semibold text-foreground">{t.checklistTitle}</h2>
-                      <Badge variant="secondary" className="tabular-nums">
-                        {checklistDoneCount}/{visibleChecklistItems.length} {t.checklistCompleted}
-                      </Badge>
+              <Card className="p-4 space-y-3 lg:sticky lg:top-6">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h2 className="text-sm font-semibold text-foreground truncate">
+                        {t.checklistTitle}
+                      </h2>
+                      <span className="text-xs font-medium text-muted-foreground tabular-nums shrink-0">
+                        {checklistDoneCount}/{checklistItems.length}
+                      </span>
                     </div>
-                    <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
-                      {checklistDoneCount === visibleChecklistItems.length
-                        ? t.checklistAllDone
-                        : t.checklistSubtitle}
-                    </p>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={() => toggleChecklistHidden(true)}
+                      aria-label={t.checklistDismiss}
+                      title={t.checklistDismiss}
+                      className="text-muted-foreground hover:text-foreground -mr-1.5"
+                    >
+                      <X className="size-3.5" aria-hidden="true" />
+                    </Button>
                   </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => toggleChecklistHidden(true)}
-                    className="text-muted-foreground shrink-0"
-                  >
-                    {t.checklistDismiss}
-                  </Button>
+
+                  <Progress
+                    value={checklistProgressPct}
+                    className="h-1.5"
+                    aria-label={t.checklistTitle}
+                  />
+
+                  {checklistDoneCount === checklistItems.length && (
+                    <p className="text-xs font-medium text-emerald-700">{t.checklistAllDone}</p>
+                  )}
                 </div>
 
-                <Progress value={checklistProgressPct} aria-label={t.checklistTitle} />
-
-                <ol className="space-y-1.5">
-                  {visibleChecklistItems.map((item, idx) => {
-                    const descId = `check-desc-${item.id}`;
-                    const showSubtext = !item.done && (item.blocked || item.priority === 'optional');
-                    const canDismissOptional = !item.done && item.priority === 'optional';
+                <ol className="divide-y divide-border/60">
+                  {checklistItems.map((item) => {
+                    const canManualToggle = item.manualToggle && !item.blocked;
+                    const checkCircleClass = cn(
+                      'size-5 rounded-full flex items-center justify-center shrink-0 transition-colors',
+                      item.done
+                        ? 'bg-emerald-500 text-white'
+                        : 'bg-muted text-muted-foreground border border-border/80'
+                    );
 
                     return (
-                      <li
-                        key={item.id}
-                        className={cn(
-                          'rounded-lg border transition',
-                          item.done
-                            ? 'bg-muted/40 border-border/70 hover:border-border'
-                            : item.blocked
-                              ? 'bg-muted/25 border-dashed border-border/80 opacity-70'
-                              : 'bg-card border-border hover:border-primary'
+                      <li key={item.id} className="flex items-center gap-1.5 py-1">
+                        {canManualToggle ? (
+                          <button
+                            type="button"
+                            aria-pressed={item.done}
+                            aria-label={item.label}
+                            onClick={() => toggleManualChecklistItem(item.id, item.done)}
+                            className={cn(
+                              checkCircleClass,
+                              'cursor-pointer hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+                            )}
+                          >
+                            <Check className="size-3" aria-hidden="true" />
+                          </button>
+                        ) : (
+                          <span
+                            className={cn(checkCircleClass, item.blocked && 'opacity-55')}
+                            aria-hidden="true"
+                          >
+                            <Check className="size-3" />
+                          </span>
                         )}
-                      >
+
                         <button
                           type="button"
                           aria-disabled={item.blocked || undefined}
-                          aria-describedby={showSubtext ? descId : undefined}
+                          title={item.blocked ? t.checkItemBlockedByAi : undefined}
                           onClick={() => {
                             if (!item.blocked) item.onClick();
                           }}
                           className={cn(
-                            'w-full px-3 text-left flex items-center justify-between gap-2.5',
-                            showSubtext ? 'pt-2.5 pb-1' : 'py-2.5',
-                            item.blocked ? 'cursor-not-allowed' : 'cursor-pointer'
+                            'flex-1 min-w-0 py-1.5 px-1.5 -mr-1.5 rounded-md flex items-center justify-between gap-2 text-left transition-colors',
+                            item.blocked
+                              ? 'opacity-55 cursor-not-allowed'
+                              : 'hover:bg-muted/50 cursor-pointer'
                           )}
                         >
-                          <span className="flex items-center gap-2.5 min-w-0 flex-1">
-                            <span
-                              className={cn(
-                                'size-5 rounded-full flex items-center justify-center shrink-0 text-[11px] font-semibold tabular-nums',
-                                item.done
-                                  ? 'bg-emerald-500 text-white'
-                                  : item.blocked
-                                    ? 'bg-muted text-muted-foreground border border-border'
-                                    : 'border border-primary/40 bg-primary/5 text-primary'
-                              )}
-                              aria-hidden="true"
-                            >
-                              {item.done ? <Check className="size-3" /> : idx + 1}
-                            </span>
-
-                            <span className="min-w-0 flex-1">
-                              <span
-                                className={cn(
-                                  'block text-xs leading-snug',
-                                  item.done
-                                    ? 'text-muted-foreground line-through'
-                                    : item.blocked
-                                      ? 'text-muted-foreground font-medium'
-                                      : 'text-foreground font-medium'
-                                )}
-                              >
-                                {item.label}
-                              </span>
-                            </span>
+                          <span
+                            className={cn(
+                              'text-[13px] leading-snug truncate',
+                              item.done
+                                ? 'text-muted-foreground line-through'
+                                : item.blocked
+                                  ? 'text-muted-foreground font-medium'
+                                  : 'text-foreground font-medium'
+                            )}
+                          >
+                            {item.label}
                           </span>
 
                           {!item.done &&
@@ -409,48 +395,16 @@ export function OverviewView({
                                 aria-hidden="true"
                               />
                             ) : (
-                              <span className="text-[11px] font-medium text-blue-600 shrink-0">
-                                {item.cta}
-                              </span>
+                              <ChevronRight
+                                className="size-3.5 text-muted-foreground shrink-0"
+                                aria-hidden="true"
+                              />
                             ))}
                         </button>
-
-                        {showSubtext && (
-                          <div className="px-3 pb-2.5 pl-[42px] flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                            <span id={descId}>
-                              {item.blocked ? t.checkItemBlockedByAi : t.checklistBadgeOptional}
-                            </span>
-                            {canDismissOptional && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <button
-                                  type="button"
-                                  onClick={() => dismissChecklistItem(item.id)}
-                                  aria-label={`${t.checklistDismissItem}: ${item.label}`}
-                                  className="hover:text-foreground underline underline-offset-2 transition cursor-pointer"
-                                >
-                                  {t.checklistDismissAction}
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
                       </li>
                     );
                   })}
                 </ol>
-
-                {hasDismissedOptional && (
-                  <div className="flex justify-end pt-0.5">
-                    <button
-                      type="button"
-                      onClick={restoreDismissedChecklistItems}
-                      className="text-[11px] text-muted-foreground hover:text-foreground transition cursor-pointer"
-                    >
-                      {t.checklistRestoreOptional}
-                    </button>
-                  </div>
-                )}
               </Card>
             )}
 
