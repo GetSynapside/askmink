@@ -93,7 +93,16 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command';
-const loadManagementViews = () => import('@/components/ManagementViews');
+const loadInboxView = () => import('@/components/InboxView');
+const loadKnowledgeView = () => import('@/components/KnowledgeView');
+const loadToolsMcpView = () => import('@/components/ToolsMcpView');
+const loadScheduleViews = () => import('@/components/ScheduleViews');
+const loadProductsView = () => import('@/components/ProductsView');
+const loadTicketsView = () => import('@/components/TicketsView');
+const loadLeadsView = () => import('@/components/LeadsView');
+const loadWebhooksView = () => import('@/components/WebhooksView');
+const loadSettingsByokView = () => import('@/components/SettingsByokView');
+const loadAccountViews = () => import('@/components/AccountViews');
 const loadOverviewView = () => import('@/components/OverviewView');
 const loadBehaviorView = () => import('@/components/BehaviorView');
 const loadPlaygroundView = () => import('@/components/PlaygroundView');
@@ -121,34 +130,34 @@ const AgentOnboardingFlow = lazy(() =>
   import('@/components/AgentOnboardingFlow').then((m) => ({ default: m.AgentOnboardingFlow }))
 );
 const AccountProfileView = lazy(() =>
-  loadManagementViews().then((m) => ({ default: m.AccountProfileView }))
+  loadAccountViews().then((m) => ({ default: m.AccountProfileView }))
 );
 const AccountWorkspaceView = lazy(() =>
-  loadManagementViews().then((m) => ({ default: m.AccountWorkspaceView }))
+  loadAccountViews().then((m) => ({ default: m.AccountWorkspaceView }))
 );
-const InboxView = lazy(() => loadManagementViews().then((m) => ({ default: m.InboxView })));
+const InboxView = lazy(() => loadInboxView().then((m) => ({ default: m.InboxView })));
 const KnowledgeView = lazy(() =>
-  loadManagementViews().then((m) => ({ default: m.KnowledgeView }))
+  loadKnowledgeView().then((m) => ({ default: m.KnowledgeView }))
 );
-const LeadsView = lazy(() => loadManagementViews().then((m) => ({ default: m.LeadsView })));
+const LeadsView = lazy(() => loadLeadsView().then((m) => ({ default: m.LeadsView })));
 const ProductsView = lazy(() =>
-  loadManagementViews().then((m) => ({ default: m.ProductsView }))
+  loadProductsView().then((m) => ({ default: m.ProductsView }))
 );
 const ScheduleView = lazy(() =>
-  loadManagementViews().then((m) => ({ default: m.ScheduleView }))
+  loadScheduleViews().then((m) => ({ default: m.ScheduleView }))
 );
 const ScheduleRulesView = lazy(() =>
-  loadManagementViews().then((m) => ({ default: m.ScheduleRulesView }))
+  loadScheduleViews().then((m) => ({ default: m.ScheduleRulesView }))
 );
 const SettingsByokView = lazy(() =>
-  loadManagementViews().then((m) => ({ default: m.SettingsByokView }))
+  loadSettingsByokView().then((m) => ({ default: m.SettingsByokView }))
 );
-const TicketsView = lazy(() => loadManagementViews().then((m) => ({ default: m.TicketsView })));
+const TicketsView = lazy(() => loadTicketsView().then((m) => ({ default: m.TicketsView })));
 const ToolsMcpView = lazy(() =>
-  loadManagementViews().then((m) => ({ default: m.ToolsMcpView }))
+  loadToolsMcpView().then((m) => ({ default: m.ToolsMcpView }))
 );
 const WebhooksView = lazy(() =>
-  loadManagementViews().then((m) => ({ default: m.WebhooksView }))
+  loadWebhooksView().then((m) => ({ default: m.WebhooksView }))
 );
 
 const TAB_PREFETCHERS: Record<string, () => Promise<unknown>> = {
@@ -157,21 +166,21 @@ const TAB_PREFETCHERS: Record<string, () => Promise<unknown>> = {
   behavior: loadBehaviorView,
   widget: loadWidgetStudioView,
   playground: loadPlaygroundView,
-  inbox: loadManagementViews,
-  knowledge: loadManagementViews,
-  tools: loadManagementViews,
-  products: loadManagementViews,
-  schedule: loadManagementViews,
-  'schedule-rules': loadManagementViews,
-  tickets: loadManagementViews,
-  leads: loadManagementViews,
-  webhooks: loadManagementViews,
-  'account/byok': loadManagementViews,
-  'account/byok/chat': loadManagementViews,
-  'account/byok/embedding': loadManagementViews,
-  'account/settings': loadManagementViews,
-  'account/profile': loadManagementViews,
-  'account/workspace': loadManagementViews,
+  inbox: loadInboxView,
+  knowledge: loadKnowledgeView,
+  tools: loadToolsMcpView,
+  products: loadProductsView,
+  schedule: loadScheduleViews,
+  'schedule-rules': loadScheduleViews,
+  tickets: loadTicketsView,
+  leads: loadLeadsView,
+  webhooks: loadWebhooksView,
+  'account/byok': loadSettingsByokView,
+  'account/byok/chat': loadSettingsByokView,
+  'account/byok/embedding': loadSettingsByokView,
+  'account/settings': loadAccountViews,
+  'account/profile': loadAccountViews,
+  'account/workspace': loadAccountViews,
   'account/team': loadTeamView,
   'account/quota': loadQuotaView,
 };
@@ -340,6 +349,11 @@ function resolveAgentIdFromLocation(): string {
   } catch {
     return '';
   }
+}
+
+// Prefetch the active route's view chunk immediately when App evaluates
+if (typeof window !== 'undefined') {
+  prefetchTabChunk(resolveTabFromLocation());
 }
 
 export function App({ initialSession }: { initialSession?: AuthSessionResponse }) {
@@ -661,14 +675,16 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
     let cancelled = false;
 
     // Self-hosted initialSession was already fetched in AppRoot: avoid redundant /api/auth/session request
-    if (!cloudAuth.enabled && initialSession && !usedInitialSessionRef.current) {
-      usedInitialSessionRef.current = true;
+    if (!cloudAuth.enabled && initialSession) {
       setChecking(false);
       if (initialSession.authenticated && initialSession.user) {
         if (initialSession.user.workspaceId) {
           setActiveWorkspaceId(initialSession.user.workspaceId);
         }
-        void loadAgents();
+        if (!usedInitialSessionRef.current) {
+          usedInitialSessionRef.current = true;
+          void loadAgents();
+        }
       } else {
         setUser(null);
         setAgents([]);
@@ -773,8 +789,8 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
     return () => window.removeEventListener('popstate', onPopState);
   }, [user]);
 
-  const overviewKey =
-    user && agentsLoaded && activeAgentId ? `agents/${activeAgentId}/overview` : null;
+  // Start fetching overview in parallel with /api/agents when activeAgentId is already in the URL
+  const overviewKey = user && activeAgentId ? `agents/${activeAgentId}/overview` : null;
   const {
     data: overview,
     isLoading: overviewLoading,

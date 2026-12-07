@@ -1,3 +1,4 @@
+import type { SupportedLanguage } from '@askmink/shared';
 import type { ReactNode } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, RotateCcw, Search, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -7,6 +8,12 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Input } from '@/components/ui/input';
 
 export type SortDir = 'asc' | 'desc';
+
+export const VIEW_LOCALES: Record<SupportedLanguage, string> = {
+  en: 'en-US',
+  pt: 'pt-BR',
+  es: 'es-ES',
+};
 
 /**
  * Formats an ISO timestamp for display and semantic `<time>` attributes.

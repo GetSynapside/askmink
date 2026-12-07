@@ -5,7 +5,8 @@ import { AskminkLogo } from './components/AskminkLogo';
 import { Spinner } from './components/ui/spinner';
 import { fetchAuthSession, type AuthSessionResponse } from './lib/api';
 
-const App = lazy(() => import('./App').then((m) => ({ default: m.App })));
+const loadApp = () => import('./App');
+const App = lazy(() => loadApp().then((m) => ({ default: m.App })));
 const WidgetTestPage = lazy(() =>
   import('./components/WidgetTestPage').then((m) => ({ default: m.WidgetTestPage }))
 );
@@ -16,6 +17,11 @@ const CloudAuthBridge = lazy(() =>
 const isWidgetTestRoute =
   typeof window !== 'undefined' &&
   window.location.pathname.replace(/^\/+|\/+$/g, '') === 'widget-test';
+
+// Preload main App bundle in parallel with /api/auth/session so boot doesn't waterfall
+if (typeof window !== 'undefined' && !isWidgetTestRoute) {
+  void loadApp();
+}
 
 function BootSplash() {
   return (

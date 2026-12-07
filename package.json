@@ -12,9 +12,10 @@
     ]
   },
   "scripts": {
-    "dev": "pnpm --parallel --filter @askmink/api --filter @askmink/web --filter @askmink/widget dev",
+    "dev": "node scripts/kill-ports.mjs && pnpm --parallel --filter @askmink/api --filter @askmink/web --filter @askmink/widget dev",
+    "dev-prod": "node scripts/kill-ports.mjs && pnpm --filter @askmink/web build && (trap 'kill 0' INT TERM EXIT; pnpm --parallel --filter @askmink/api --filter @askmink/widget dev & pnpm --filter @askmink/web preview & wait)",
     "dev:api": "pnpm --filter @askmink/api dev",
-    "dev:web": "pnpm --filter @askmink/web dev",
+    "dev:web": "node scripts/kill-ports.mjs 5173 && pnpm --filter @askmink/web dev",
     "dev:widget": "pnpm --filter @askmink/widget dev",
     "build": "pnpm --filter @askmink/shared build && pnpm --filter @askmink/db build && pnpm --filter @askmink/widget build && pnpm --filter @askmink/web build && pnpm --filter @askmink/api build",
     "typecheck": "pnpm -r typecheck",
