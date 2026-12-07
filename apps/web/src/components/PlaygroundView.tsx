@@ -329,6 +329,20 @@ function PlaygroundCardItem({
         </div>
       )}
 
+      {card.type === 'rating_request' && (
+        <div className="space-y-1.5">
+          <div className="font-semibold text-xs text-foreground">
+            {card.title || 'Rate this chat'}
+          </div>
+          {card.subtitle && (
+            <p className="text-xs text-muted-foreground leading-relaxed">{card.subtitle}</p>
+          )}
+          <div className="flex items-center gap-1 text-amber-400 text-base leading-none" aria-label="1 to 5 stars">
+            {'★★★★★'}
+          </div>
+        </div>
+      )}
+
       {card.type === 'diagnostic_card' && (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">

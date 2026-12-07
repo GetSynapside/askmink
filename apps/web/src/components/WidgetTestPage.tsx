@@ -251,6 +251,9 @@ export function WidgetTestPage() {
     if (queryLang) {
       script.setAttribute('data-lang', queryLang);
     }
+    if (savedPrefs?.launcherIcon) {
+      script.setAttribute('data-launcher-icon', savedPrefs.launcherIcon);
+    }
     if (savedPrefs?.launcherStyle === 'pill' && savedPrefs?.launcherLabel) {
       script.setAttribute('data-launcher-label', savedPrefs.launcherLabel);
     }

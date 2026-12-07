@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   Check,
   Code2,
   Copy,
+  Headphones,
   MessageCircle,
   Monitor,
   Moon,
@@ -13,8 +15,9 @@ import {
   Sparkles,
   Sun,
   X,
+  Zap,
 } from 'lucide-react';
-import type { SupportedLanguage } from '@askmink/shared';
+import type { LauncherIcon, SupportedLanguage } from '@askmink/shared';
 import { apiRequest } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { SafeMarkdown, isSafeHttpUrl } from '@/components/SafeMarkdown';
@@ -55,9 +58,27 @@ interface LocalWidgetPrefs {
   position: WidgetPosition;
   theme: WidgetTheme;
   launcherStyle: LauncherStyle;
+  launcherIcon: LauncherIcon;
   launcherLabel: string;
   cornerStyle: CornerStyle;
   starterPromptsText: string;
+}
+
+const LAUNCHER_ICON_OPTIONS: Array<{
+  id: LauncherIcon;
+  label: string;
+  Icon: typeof Sparkles;
+}> = [
+  { id: 'sparkles', label: 'Sparkles', Icon: Sparkles },
+  { id: 'message', label: 'Chat', Icon: MessageCircle },
+  { id: 'bot', label: 'Bot', Icon: Bot },
+  { id: 'headphones', label: 'Support', Icon: Headphones },
+  { id: 'zap', label: 'Fast', Icon: Zap },
+];
+
+function normalizeLauncherIcon(val: unknown): LauncherIcon {
+  if (val === 'message' || val === 'bot' || val === 'headphones' || val === 'zap') return val;
+  return 'sparkles';
 }
 
 interface PreviewMsg {
@@ -141,6 +162,7 @@ function readLocalPrefs(agentId: string, lang: SupportedLanguage): LocalWidgetPr
         position: parsed.position === 'bottom-left' ? 'bottom-left' : 'bottom-right',
         theme: parsed.theme === 'dark' ? 'dark' : 'light',
         launcherStyle: parsed.launcherStyle === 'pill' ? 'pill' : 'icon',
+        launcherIcon: normalizeLauncherIcon(parsed.launcherIcon),
         launcherLabel:
           typeof parsed.launcherLabel === 'string' && parsed.launcherLabel.trim()
             ? parsed.launcherLabel
@@ -162,6 +184,7 @@ function readLocalPrefs(agentId: string, lang: SupportedLanguage): LocalWidgetPr
     position: 'bottom-right',
     theme: 'light',
     launcherStyle: 'icon',
+    launcherIcon: 'sparkles',
     launcherLabel: DEFAULT_LAUNCHER_LABEL[lang],
     cornerStyle: 'rounded',
     starterPromptsText: DEFAULT_STARTERS[lang],
@@ -175,6 +198,7 @@ function buildInitialPrefs(agent: any, lang: SupportedLanguage): LocalWidgetPref
     position: serverCfg.position || local.position,
     theme: serverCfg.theme || local.theme,
     launcherStyle: serverCfg.launcherStyle || local.launcherStyle,
+    launcherIcon: normalizeLauncherIcon(serverCfg.launcherIcon || local.launcherIcon),
     launcherLabel:
       typeof serverCfg.launcherLabel === 'string' && serverCfg.launcherLabel.trim()
         ? serverCfg.launcherLabel
@@ -203,6 +227,7 @@ function buildBaselineSnapshot(
       position: prefs.position,
       theme: prefs.theme,
       launcherStyle: prefs.launcherStyle,
+      launcherIcon: prefs.launcherIcon,
       launcherLabel: prefs.launcherLabel.trim(),
       cornerStyle: prefs.cornerStyle,
     },
@@ -329,10 +354,18 @@ export function WidgetStudioView({
       position: prefs.position,
       theme: prefs.theme,
       launcherStyle: prefs.launcherStyle,
+      launcherIcon: prefs.launcherIcon,
       launcherLabel: prefs.launcherLabel.trim(),
       cornerStyle: prefs.cornerStyle,
     }),
-    [prefs.position, prefs.theme, prefs.launcherStyle, prefs.launcherLabel, prefs.cornerStyle]
+    [
+      prefs.position,
+      prefs.theme,
+      prefs.launcherStyle,
+      prefs.launcherIcon,
+      prefs.launcherLabel,
+      prefs.cornerStyle,
+    ]
   );
 
   const isDirty = useMemo(
@@ -376,6 +409,7 @@ export function WidgetStudioView({
     prefs.position !== 'bottom-right' ? `data-position="${prefs.position}"` : '',
     prefs.theme !== 'light' ? `data-theme="${prefs.theme}"` : '',
     prefs.cornerStyle !== 'rounded' ? `data-radius="${prefs.cornerStyle}"` : '',
+    prefs.launcherIcon !== 'sparkles' ? `data-launcher-icon="${prefs.launcherIcon}"` : '',
     prefs.launcherStyle === 'pill' && prefs.launcherLabel.trim()
       ? `data-launcher-label="${prefs.launcherLabel.trim().replace(/"/g, '&quot;')}"`
       : '',
@@ -779,6 +813,34 @@ export function WidgetStudioView({
                   />
                 </div>
               )}
+
+              {/* Launcher icon choice (5 options) */}
+              <div className="mt-2 space-y-1.5">
+                <div className="text-[11px] text-muted-foreground">
+                  {t.launcherIconChoiceLabel || 'Button icon'}
+                </div>
+                <div
+                  className="grid grid-cols-5 gap-1.5"
+                  role="group"
+                  aria-label={t.launcherIconChoiceLabel || 'Button icon'}
+                >
+                  {LAUNCHER_ICON_OPTIONS.map(({ id, label, Icon }) => (
+                    <Button
+                      key={id}
+                      type="button"
+                      size="sm"
+                      variant={prefs.launcherIcon === id ? 'default' : 'outline'}
+                      aria-pressed={prefs.launcherIcon === id}
+                      aria-label={label}
+                      title={label}
+                      onClick={() => setPrefs((p) => ({ ...p, launcherIcon: id }))}
+                      className="px-0"
+                    >
+                      <Icon className="size-4" aria-hidden="true" />
+                    </Button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             {/* Corner radius */}
@@ -1314,7 +1376,24 @@ export function WidgetStudioView({
                             : 'bg-white text-[#9CA3AF]'
                         }`}
                       >
-                        {t.widgetPoweredBy || 'Powered by Askmink'}
+                        <a
+                          href="https://askmink.synapside.com/"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {(() => {
+                            const label = t.widgetPoweredBy || 'Powered by Askmink';
+                            if (!label.includes('Askmink')) return label;
+                            const [before, ...rest] = label.split('Askmink');
+                            return (
+                              <>
+                                {before}
+                                <strong className="font-semibold">Askmink</strong>
+                                {rest.join('Askmink')}
+                              </>
+                            );
+                          })()}
+                        </a>
                       </div>
                     )}
                   </div>
@@ -1340,11 +1419,21 @@ export function WidgetStudioView({
                     <X className="size-5" aria-hidden="true" />
                   ) : (
                     <>
-                      {prefs.launcherStyle === 'pill' ? (
-                        <MessageCircle className="size-4 shrink-0" aria-hidden="true" />
-                      ) : (
-                        <Sparkles className="size-5" aria-hidden="true" />
-                      )}
+                      {(() => {
+                        const SelectedIcon =
+                          LAUNCHER_ICON_OPTIONS.find((opt) => opt.id === prefs.launcherIcon)
+                            ?.Icon || Sparkles;
+                        return (
+                          <SelectedIcon
+                            className={
+                              prefs.launcherStyle === 'pill'
+                                ? 'size-4 shrink-0'
+                                : 'size-[22px] shrink-0'
+                            }
+                            aria-hidden="true"
+                          />
+                        );
+                      })()}
                       {prefs.launcherStyle === 'pill' && (
                         <span>{prefs.launcherLabel || DEFAULT_LAUNCHER_LABEL[lang]}</span>
                       )}

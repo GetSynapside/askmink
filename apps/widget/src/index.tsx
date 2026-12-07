@@ -25,10 +25,13 @@ interface ChatMsg {
   senderName?: string | null;
 }
 
+type LauncherIcon = 'sparkles' | 'message' | 'bot' | 'headphones' | 'zap';
+
 interface WidgetAppearance {
   position?: 'bottom-right' | 'bottom-left';
   theme?: 'light' | 'dark';
   launcherStyle?: 'icon' | 'pill';
+  launcherIcon?: LauncherIcon;
   launcherLabel?: string;
   cornerStyle?: 'rounded' | 'classic' | 'sharp';
 }
@@ -492,10 +495,12 @@ interface SharedRuntime {
   position: 'bottom-right' | 'bottom-left';
   theme: 'light' | 'dark';
   radius: 'rounded' | 'classic' | 'sharp';
+  launcherIcon: LauncherIcon;
   launcherLabel: string;
   hasExplicitPos?: boolean;
   hasExplicitTheme?: boolean;
   hasExplicitRadius?: boolean;
+  hasExplicitIcon?: boolean;
   hasExplicitLabel?: boolean;
   sessionJwt?: string;
   context: Record<string, unknown>;
@@ -626,6 +631,74 @@ function BookingSlotsCard({
   );
 }
 
+function normalizeLauncherIcon(raw: string | null | undefined): LauncherIcon {
+  if (raw === 'message' || raw === 'bot' || raw === 'headphones' || raw === 'zap') return raw;
+  return 'sparkles';
+}
+
+function LauncherIconSvg({ icon, size = 22 }: { icon: LauncherIcon; size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      style={{ flexShrink: 0 }}
+    >
+      {icon === 'message' && <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />}
+      {icon === 'bot' && (
+        <>
+          <path d="M12 8V4H8" />
+          <rect width="16" height="12" x="4" y="8" rx="2" />
+          <path d="M2 14h2" />
+          <path d="M20 14h2" />
+          <path d="M15 13v2" />
+          <path d="M9 13v2" />
+        </>
+      )}
+      {icon === 'headphones' && (
+        <path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3" />
+      )}
+      {icon === 'zap' && (
+        <path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" />
+      )}
+      {icon === 'sparkles' && (
+        <>
+          <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
+          <path d="M20 3v4" />
+          <path d="M22 5h-4" />
+          <path d="M4 17v2" />
+          <path d="M5 18H3" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+function CloseIconSvg({ size = 20 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
+    </svg>
+  );
+}
+
 function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
   const storageKey = `askmink_conv_${runtime.agentId}`;
   const [open, setOpen] = useState(false);
@@ -652,7 +725,6 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
   });
   const [convStatus, setConvStatus] = useState<string>('resolved_ai');
   const [rating, setRating] = useState<number | null>(null);
-  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [showHandoffForm, setShowHandoffForm] = useState(false);
   const [handoffEmail, setHandoffEmail] = useState('');
   const [handoffReason, setHandoffReason] = useState('');
@@ -714,6 +786,11 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
                       text: m.content || '',
                       feedback: m.feedback ?? null,
                       senderName: m.senderName ?? null,
+                      cards: Array.isArray(m.parts)
+                        ? m.parts
+                            .filter((p: any) => p?.type === 'ui_card' && p.card)
+                            .map((p: any) => p.card)
+                        : undefined,
                     })),
                 ];
                 setMessages(restored);
@@ -944,6 +1021,9 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
   const effectiveRadius = runtime.hasExplicitRadius
     ? runtime.radius
     : config?.widgetConfig?.cornerStyle || runtime.radius;
+  const effectiveLauncherIcon: LauncherIcon = runtime.hasExplicitIcon
+    ? runtime.launcherIcon
+    : normalizeLauncherIcon(config?.widgetConfig?.launcherIcon || runtime.launcherIcon);
   const effectiveLauncherLabel = runtime.hasExplicitLabel
     ? runtime.launcherLabel
     : config?.widgetConfig?.launcherStyle === 'pill'
@@ -968,43 +1048,6 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
             <SafeMarkdown text={m.text} t={t} />
           ) : (
             <div class="am-user-text">{m.text}</div>
-          )}
-
-          {m.role === 'assistant' && m.id !== 'welcome' && m.id !== 'config-error' && (
-            <div class="am-msg-actions">
-              <button
-                type="button"
-                class="am-act-btn"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(m.text).then(() => {
-                    setCopiedMsgId(m.id);
-                    setTimeout(() => setCopiedMsgId(null), 1500);
-                  });
-                }}
-              >
-                {copiedMsgId === m.id ? t.copied : t.copy}
-              </button>
-              {conversationId && conversationToken && UUID_RE.test(m.id) && (
-                <>
-                  <button
-                    type="button"
-                    class={`am-act-btn ${m.feedback === 'up' ? 'am-act-btn-active' : ''}`}
-                    aria-label="Thumbs up"
-                    onClick={() => void sendFeedback(m.id, 'up')}
-                  >
-                    👍
-                  </button>
-                  <button
-                    type="button"
-                    class={`am-act-btn ${m.feedback === 'down' ? 'am-act-btn-active' : ''}`}
-                    aria-label="Thumbs down"
-                    onClick={() => void sendFeedback(m.id, 'down')}
-                  >
-                    👎
-                  </button>
-                </>
-              )}
-            </div>
           )}
 
           {m.citations && m.citations.length > 0 && (
@@ -1122,6 +1165,32 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
                 </div>
               );
             }
+            if (card.type === 'rating_request') {
+              return (
+                <div key={idx} class="am-card am-rating-card">
+                  <div class="am-card-title">
+                    {rating ? t.thanksRating : (card.title || t.rateConversation)}
+                  </div>
+                  {card.subtitle && !rating && (
+                    <div class="am-card-desc">{card.subtitle}</div>
+                  )}
+                  <div class="am-stars" role="group" aria-label={t.rateConversation}>
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <button
+                        key={star}
+                        type="button"
+                        class={`am-star ${(rating ?? 0) >= star ? 'am-star-active' : ''}`}
+                        aria-label={`${star} star`}
+                        aria-pressed={rating === star}
+                        onClick={() => void sendFeedback(undefined, undefined, star)}
+                      >
+                        ★
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            }
             return null;
           })}
         </div>
@@ -1130,7 +1199,7 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
       messages,
       loading,
       dismissedConfirmIds,
-      copiedMsgId,
+      rating,
       t,
       runtime.apiBase,
       runtime.agentId,
@@ -1252,25 +1321,6 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
             </form>
           )}
 
-          {conversationId && conversationToken && hasUserMessage && (
-            <div class="am-csat">
-              <span>{rating ? t.thanksRating : t.rateConversation}</span>
-              <div class="am-stars" role="group" aria-label={t.rateConversation}>
-                {[1, 2, 3, 4, 5].map((star) => (
-                  <button
-                    key={star}
-                    type="button"
-                    class={`am-star ${(rating ?? 0) >= star ? 'am-star-active' : ''}`}
-                    aria-label={`${star} star`}
-                    onClick={() => void sendFeedback(undefined, undefined, star)}
-                  >
-                    ★
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
           <form
             class="am-form"
             onSubmit={(e) => {
@@ -1292,7 +1342,26 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
             </button>
           </form>
 
-          {config?.showBranding !== false && <div class="am-footer">{t.powered}</div>}
+          {config?.showBranding !== false && (
+            <div class="am-footer">
+              <a
+                class="am-footer-link"
+                href="https://askmink.synapside.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {t.powered.includes('Askmink') ? (
+                  <>
+                    {t.powered.split('Askmink')[0]}
+                    <strong class="am-footer-brand">Askmink</strong>
+                    {t.powered.split('Askmink').slice(1).join('Askmink')}
+                  </>
+                ) : (
+                  t.powered
+                )}
+              </a>
+            </div>
+          )}
         </div>
       )}
 
@@ -1302,7 +1371,16 @@ function AskminkWidgetApp({ runtime }: { runtime: SharedRuntime }) {
         aria-label={open ? t.closeLauncher : effectiveLauncherLabel || t.openLauncher}
         onClick={() => setOpen((o) => !o)}
       >
-        {open ? '×' : effectiveLauncherLabel ? `✦ ${effectiveLauncherLabel}` : '✦'}
+        {open ? (
+          <CloseIconSvg size={20} />
+        ) : effectiveLauncherLabel ? (
+          <>
+            <LauncherIconSvg icon={effectiveLauncherIcon} size={16} />
+            <span>{effectiveLauncherLabel}</span>
+          </>
+        ) : (
+          <LauncherIconSvg icon={effectiveLauncherIcon} size={22} />
+        )}
       </button>
     </div>
   );
@@ -1395,6 +1473,7 @@ function bootWidget() {
   const rawPos = scriptEl.getAttribute('data-position');
   const rawTheme = scriptEl.getAttribute('data-theme');
   const rawRadius = scriptEl.getAttribute('data-radius');
+  const rawIcon = scriptEl.getAttribute('data-launcher-icon');
   const rawLabel = (scriptEl.getAttribute('data-launcher-label') || '').trim().slice(0, 40);
 
   const runtime: SharedRuntime = {
@@ -1405,10 +1484,12 @@ function bootWidget() {
     position: rawPos === 'bottom-left' ? 'bottom-left' : 'bottom-right',
     theme: rawTheme === 'dark' ? 'dark' : 'light',
     radius: rawRadius === 'classic' || rawRadius === 'sharp' ? rawRadius : 'rounded',
+    launcherIcon: normalizeLauncherIcon(rawIcon),
     launcherLabel: rawLabel,
     hasExplicitPos: Boolean(rawPos),
     hasExplicitTheme: Boolean(rawTheme),
     hasExplicitRadius: Boolean(rawRadius),
+    hasExplicitIcon: Boolean(rawIcon),
     hasExplicitLabel: scriptEl.hasAttribute('data-launcher-label'),
     context: {},
   };

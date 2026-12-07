@@ -57,6 +57,82 @@ function createReasoningFetch(
   };
 }
 
+function extractThinkingTokensFromJson(payload: any): number {
+  if (!payload || typeof payload !== 'object') return 0;
+
+  // OpenAI / OpenRouter / Vercel AI Gateway / OpenAI-compatible
+  const usage = payload.usage;
+  if (usage && typeof usage === 'object') {
+    const detailsReasoning =
+      usage.completion_tokens_details?.reasoning_tokens ??
+      usage.output_tokens_details?.reasoning_tokens ??
+      usage.reasoning_tokens;
+    if (typeof detailsReasoning === 'number' && detailsReasoning > 0) {
+      return detailsReasoning;
+    }
+  }
+
+  // Google Gemini generateContent
+  const thoughtsCount = payload.usageMetadata?.thoughtsTokenCount;
+  if (typeof thoughtsCount === 'number' && thoughtsCount > 0) {
+    return thoughtsCount;
+  }
+
+  // Text-based reasoning fallback (OpenRouter / DeepSeek / Anthropic / Gemini)
+  const choiceMsg = payload.choices?.[0]?.message;
+  if (choiceMsg && typeof choiceMsg === 'object') {
+    const rawReasoning =
+      typeof choiceMsg.reasoning === 'string'
+        ? choiceMsg.reasoning
+        : typeof choiceMsg.reasoning_content === 'string'
+          ? choiceMsg.reasoning_content
+          : '';
+    if (rawReasoning.trim().length > 0) {
+      return Math.ceil(rawReasoning.length / 4);
+    }
+  }
+
+  if (Array.isArray(payload.content)) {
+    const thinkingLen = payload.content
+      .filter((b: any) => b?.type === 'thinking' && typeof b?.thinking === 'string')
+      .reduce((sum: number, b: any) => sum + b.thinking.length, 0);
+    if (thinkingLen > 0) return Math.ceil(thinkingLen / 4);
+  }
+
+  const candidateParts = payload.candidates?.[0]?.content?.parts;
+  if (Array.isArray(candidateParts)) {
+    const thoughtLen = candidateParts
+      .filter((p: any) => p?.thought === true && typeof p?.text === 'string')
+      .reduce((sum: number, p: any) => sum + p.text.length, 0);
+    if (thoughtLen > 0) return Math.ceil(thoughtLen / 4);
+  }
+
+  return 0;
+}
+
+function createTelemetryFetch(
+  baseFetch: typeof fetch,
+  onThinkingTokens?: (tokens: number) => void
+): typeof fetch {
+  if (!onThinkingTokens) return baseFetch;
+  return async (input, init) => {
+    const res = await baseFetch(input, init);
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      try {
+        const json = await res.clone().json();
+        const thinkingTokens = extractThinkingTokensFromJson(json);
+        if (thinkingTokens > 0) {
+          onThinkingTokens(thinkingTokens);
+        }
+      } catch {
+        // Ignore JSON parse errors on cloned telemetry response
+      }
+    }
+    return res;
+  };
+}
+
 export function buildChatProviderOptions(
   creds: ResolvedProviderCredentials
 ): Record<string, Record<string, any>> | undefined {
@@ -134,9 +210,13 @@ export function resolveMockDimension(modelName: string): number {
 
 export function buildChatModel(
   creds: ResolvedProviderCredentials,
-  config: AppConfig
+  config: AppConfig,
+  telemetry?: { onThinkingTokens?: (tokens: number) => void }
 ): LanguageModelV1 {
-  const safeFetch = createSsrfSafeFetch({ allowLoopbackForTest: config.nodeEnv === 'test' });
+  const safeFetch = createTelemetryFetch(
+    createSsrfSafeFetch({ allowLoopbackForTest: config.nodeEnv === 'test' }),
+    telemetry?.onThinkingTokens
+  );
   const reasoningFetch = createReasoningFetch(safeFetch, creds.reasoningEffort);
   switch (creds.provider) {
     case 'vercel-ai-gateway': {

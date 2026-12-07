@@ -1474,6 +1474,36 @@ function ByokAddProviderDialog({
   );
 }
 
+type ByokNotice = { type: 'ok' | 'err' | 'info'; text: string };
+
+function ByokTabNoticeAlert({
+  notice,
+  onDismiss,
+  dismissLabel,
+}: {
+  notice: ByokNotice | null;
+  onDismiss: () => void;
+  dismissLabel: string;
+}) {
+  if (!notice) return null;
+  return (
+    <Alert
+      variant={notice.type === 'err' ? 'destructive' : notice.type === 'ok' ? 'success' : 'info'}
+      className="flex items-center justify-between gap-3"
+    >
+      <AlertDescription>{notice.text}</AlertDescription>
+      <button
+        type="button"
+        onClick={onDismiss}
+        aria-label={dismissLabel}
+        className="shrink-0 rounded-md p-1 opacity-70 hover:opacity-100 hover:bg-black/5 transition cursor-pointer"
+      >
+        <X className="size-3.5" aria-hidden="true" />
+      </button>
+    </Alert>
+  );
+}
+
 export function SettingsByokView({
   t,
   activeTab = 'chat',
@@ -1507,15 +1537,28 @@ export function SettingsByokView({
     apiRequest<ByokAiSettingsPayload>('/api/account/ai-settings')
   );
 
-  const [notice, setNotice] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
+  const [notices, setNotices] = useState<{
+    chat: ByokNotice | null;
+    embedding: ByokNotice | null;
+  }>({ chat: null, embedding: null });
   const [modalPurpose, setModalPurpose] = useState<'chat' | 'embedding' | null>(null);
   const [pendingAddModelKeyId, setPendingAddModelKeyId] = useState<string | null>(null);
 
+  function setNoticeFor(purpose: 'chat' | 'embedding', notice: ByokNotice | null) {
+    setNotices((prev) => ({ ...prev, [purpose]: notice }));
+  }
+
   useEffect(() => {
-    if (!notice || notice.type === 'err') return;
-    const timer = window.setTimeout(() => setNotice(null), 4500);
+    if (!notices.chat || notices.chat.type === 'err') return;
+    const timer = window.setTimeout(() => setNoticeFor('chat', null), 4500);
     return () => window.clearTimeout(timer);
-  }, [notice]);
+  }, [notices.chat]);
+
+  useEffect(() => {
+    if (!notices.embedding || notices.embedding.type === 'err') return;
+    const timer = window.setTimeout(() => setNoticeFor('embedding', null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [notices.embedding]);
 
   const settings = data?.settings ?? null;
   const keys = data?.keys ?? [];
@@ -1559,6 +1602,9 @@ export function SettingsByokView({
       return { settings: nextSettings, keys: nextKeys };
     });
     setPendingAddModelKeyId(item.id);
+    if ((item?.purpose === 'chat' || item?.purpose === 'embedding') && item.purpose !== currentTab) {
+      handleTabChange(item.purpose);
+    }
     void handleBackgroundSync(true);
   }
 
@@ -1572,30 +1618,13 @@ export function SettingsByokView({
           <BackgroundSyncIndicator active={isValidating && !isLoading} label={t?.syncing} />
         </div>
 
-        {error && !notice && (
+        {error && !notices[currentTab] && (
           <Alert variant="destructive" className="flex items-center justify-between gap-3">
             <AlertDescription>{error.message}</AlertDescription>
             <Button type="button" variant="outline" size="xs" onClick={() => void refresh()}>
               <RotateCcw className="size-3" aria-hidden="true" />
               <span>{t?.retry || 'Retry'}</span>
             </Button>
-          </Alert>
-        )}
-
-        {notice && (
-          <Alert
-            variant={notice.type === 'err' ? 'destructive' : notice.type === 'ok' ? 'success' : 'info'}
-            className="flex items-center justify-between gap-3"
-          >
-            <AlertDescription>{notice.text}</AlertDescription>
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              aria-label={t?.closeNotice || 'Dismiss notice'}
-              className="shrink-0 rounded-md p-1 opacity-70 hover:opacity-100 hover:bg-black/5 transition cursor-pointer"
-            >
-              <X className="size-3.5" aria-hidden="true" />
-            </button>
           </Alert>
         )}
 
@@ -1644,7 +1673,12 @@ export function SettingsByokView({
               </TabsTrigger>
             </TabsList>
 
-            <TabsContent value="chat" className="mt-0">
+            <TabsContent value="chat" className="mt-0 space-y-4">
+              <ByokTabNoticeAlert
+                notice={notices.chat}
+                onDismiss={() => setNoticeFor('chat', null)}
+                dismissLabel={t?.closeNotice || 'Dismiss notice'}
+              />
               <ByokPurposeSection
                 purpose="chat"
                 settings={settings}
@@ -1654,13 +1688,18 @@ export function SettingsByokView({
                 onAddProviderClick={() => setModalPurpose('chat')}
                 onMutateOptimistic={handleMutateOptimistic}
                 onBackgroundSync={handleBackgroundSync}
-                onNotify={setNotice}
+                onNotify={(n) => setNoticeFor('chat', n)}
                 pendingAddModelKeyId={pendingAddModelKeyId}
                 onConsumePendingAddModel={() => setPendingAddModelKeyId(null)}
               />
             </TabsContent>
 
-            <TabsContent value="embedding" className="mt-0">
+            <TabsContent value="embedding" className="mt-0 space-y-4">
+              <ByokTabNoticeAlert
+                notice={notices.embedding}
+                onDismiss={() => setNoticeFor('embedding', null)}
+                dismissLabel={t?.closeNotice || 'Dismiss notice'}
+              />
               <ByokPurposeSection
                 purpose="embedding"
                 settings={settings}
@@ -1670,7 +1709,7 @@ export function SettingsByokView({
                 onAddProviderClick={() => setModalPurpose('embedding')}
                 onMutateOptimistic={handleMutateOptimistic}
                 onBackgroundSync={handleBackgroundSync}
-                onNotify={setNotice}
+                onNotify={(n) => setNoticeFor('embedding', n)}
                 pendingAddModelKeyId={pendingAddModelKeyId}
                 onConsumePendingAddModel={() => setPendingAddModelKeyId(null)}
               />
@@ -1687,7 +1726,7 @@ export function SettingsByokView({
           t={t}
           onClose={() => setModalPurpose(null)}
           onProviderCreated={handleProviderCreated}
-          onNotify={setNotice}
+          onNotify={(n) => setNoticeFor(modalPurpose || 'chat', n)}
         />
       </div>
     </div>

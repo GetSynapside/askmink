@@ -172,6 +172,7 @@ export const agents = pgTable('agents', {
       position: 'bottom-right',
       theme: 'light',
       launcherStyle: 'icon',
+      launcherIcon: 'sparkles',
       launcherLabel: '',
       cornerStyle: 'rounded',
     }),
@@ -451,6 +452,9 @@ export const usageEvents = pgTable('usage_events', {
   }),
   eventType: text('event_type').notNull(), // 'conversation_turn' | 'tool_call' | 'embedding'
   tokensEstimated: integer('tokens_estimated').notNull().default(0),
+  inputTokens: integer('input_tokens').notNull().default(0),
+  outputTokens: integer('output_tokens').notNull().default(0),
+  thinkingTokens: integer('thinking_tokens').notNull().default(0),
   toolCallsCount: integer('tool_calls_count').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });

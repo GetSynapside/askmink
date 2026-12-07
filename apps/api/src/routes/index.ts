@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { Pool } from 'pg';
 import type { AskminkDb } from '@askmink/db';
 import {
@@ -1942,7 +1942,17 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
           (SELECT coalesce(sum(chunk_count), 0)::int FROM knowledge_sources WHERE agent_id = $1 AND workspace_id = $2) AS kb_chunks,
           (SELECT count(*)::int FROM usage_events WHERE agent_id = $1 AND workspace_id = $2) AS usage_turns,
           (SELECT coalesce(sum(tokens_estimated), 0)::int FROM usage_events WHERE agent_id = $1 AND workspace_id = $2) AS usage_tokens,
-          (SELECT coalesce(sum(tool_calls_count), 0)::int FROM usage_events WHERE agent_id = $1 AND workspace_id = $2) AS usage_tool_calls`,
+          (SELECT coalesce(sum(input_tokens), 0)::int FROM usage_events WHERE agent_id = $1 AND workspace_id = $2) AS usage_input_tokens,
+          (SELECT coalesce(sum(output_tokens), 0)::int FROM usage_events WHERE agent_id = $1 AND workspace_id = $2) AS usage_output_tokens,
+          (SELECT coalesce(sum(thinking_tokens), 0)::int FROM usage_events WHERE agent_id = $1 AND workspace_id = $2) AS usage_thinking_tokens,
+          (SELECT coalesce(sum(tool_calls_count), 0)::int FROM usage_events WHERE agent_id = $1 AND workspace_id = $2) AS usage_tool_calls,
+          (SELECT count(*)::int FROM conversations WHERE agent_id = $1 AND workspace_id = $2 AND rating IS NOT NULL) AS rating_count,
+          (SELECT coalesce(round(avg(rating)::numeric, 1), 0)::float FROM conversations WHERE agent_id = $1 AND workspace_id = $2 AND rating IS NOT NULL) AS rating_avg,
+          (SELECT count(*)::int FROM conversations WHERE agent_id = $1 AND workspace_id = $2 AND rating = 1) AS rating_1,
+          (SELECT count(*)::int FROM conversations WHERE agent_id = $1 AND workspace_id = $2 AND rating = 2) AS rating_2,
+          (SELECT count(*)::int FROM conversations WHERE agent_id = $1 AND workspace_id = $2 AND rating = 3) AS rating_3,
+          (SELECT count(*)::int FROM conversations WHERE agent_id = $1 AND workspace_id = $2 AND rating = 4) AS rating_4,
+          (SELECT count(*)::int FROM conversations WHERE agent_id = $1 AND workspace_id = $2 AND rating = 5) AS rating_5`,
         [agentId, workspaceId]
       ),
       db.query.bookings.findMany({
@@ -1995,7 +2005,21 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       usage: {
         turns: agg.usage_turns ?? 0,
         tokens: agg.usage_tokens ?? 0,
+        inputTokens: agg.usage_input_tokens ?? 0,
+        outputTokens: agg.usage_output_tokens ?? 0,
+        thinkingTokens: agg.usage_thinking_tokens ?? 0,
         toolCalls: agg.usage_tool_calls ?? 0,
+      },
+      ratings: {
+        count: agg.rating_count ?? 0,
+        average: Number(agg.rating_avg ?? 0),
+        distribution: {
+          1: agg.rating_1 ?? 0,
+          2: agg.rating_2 ?? 0,
+          3: agg.rating_3 ?? 0,
+          4: agg.rating_4 ?? 0,
+          5: agg.rating_5 ?? 0,
+        },
       },
       quota,
       upcomingBookings: recentBookings,
@@ -3040,6 +3064,67 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
     return c.json({ items });
   });
 
+  admin.get('/agents/:agentId/ratings', async (c) => {
+    const { workspaceId } = c.get('authUser');
+    const agentId = c.req.param('agentId');
+    if (!(await assertAgentOwner(agentId, workspaceId))) return c.json({ error: 'Agent not found' }, 404);
+    const rawLimit = Number(c.req.query('limit'));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 500) : 200;
+
+    const [items, summaryRes] = await Promise.all([
+      db.query.conversations.findMany({
+        where: and(
+          eq(conversations.agentId, agentId),
+          eq(conversations.workspaceId, workspaceId),
+          isNotNull(conversations.rating)
+        ),
+        orderBy: [desc(conversations.updatedAt)],
+        limit,
+        columns: {
+          id: true,
+          status: true,
+          language: true,
+          pageUrl: true,
+          visitorEmail: true,
+          messageCount: true,
+          rating: true,
+          ratingComment: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      }),
+      pool.query(
+        `SELECT
+          count(*)::int AS count,
+          coalesce(round(avg(rating)::numeric, 1), 0)::float AS average,
+          count(*) FILTER (WHERE rating = 1)::int AS r1,
+          count(*) FILTER (WHERE rating = 2)::int AS r2,
+          count(*) FILTER (WHERE rating = 3)::int AS r3,
+          count(*) FILTER (WHERE rating = 4)::int AS r4,
+          count(*) FILTER (WHERE rating = 5)::int AS r5
+        FROM conversations
+        WHERE agent_id = $1 AND workspace_id = $2 AND rating IS NOT NULL`,
+        [agentId, workspaceId]
+      ),
+    ]);
+
+    const row = summaryRes.rows[0] ?? {};
+    return c.json({
+      items,
+      summary: {
+        count: row.count ?? 0,
+        average: Number(row.average ?? 0),
+        distribution: {
+          1: row.r1 ?? 0,
+          2: row.r2 ?? 0,
+          3: row.r3 ?? 0,
+          4: row.r4 ?? 0,
+          5: row.r5 ?? 0,
+        },
+      },
+    });
+  });
+
   // --- Outbound Webhooks ---
   admin.get('/agents/:agentId/webhooks', async (c) => {
     const { workspaceId } = c.get('authUser');
@@ -3177,12 +3262,13 @@ export function registerRoutes(app: Hono, deps: RouteDeps): void {
       primaryColor: agent.primaryColor,
       showBranding: agent.showBranding,
       requireSignedSession: agent.requireSignedSession,
-      widgetConfig: agent.widgetConfig ?? {
-        position: 'bottom-right',
-        theme: 'light',
-        launcherStyle: 'icon',
-        launcherLabel: '',
-        cornerStyle: 'rounded',
+      widgetConfig: {
+        position: agent.widgetConfig?.position ?? 'bottom-right',
+        theme: agent.widgetConfig?.theme ?? 'light',
+        launcherStyle: agent.widgetConfig?.launcherStyle ?? 'icon',
+        launcherIcon: agent.widgetConfig?.launcherIcon ?? 'sparkles',
+        launcherLabel: agent.widgetConfig?.launcherLabel ?? '',
+        cornerStyle: agent.widgetConfig?.cornerStyle ?? 'rounded',
       },
     });
   });

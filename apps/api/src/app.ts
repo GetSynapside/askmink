@@ -136,7 +136,10 @@ export async function createAskminkApp(config: AppConfig): Promise<AskminkAppCon
     c.header('Content-Type', 'application/javascript; charset=utf-8');
     c.header('Access-Control-Allow-Origin', '*');
     c.header('Cross-Origin-Resource-Policy', 'cross-origin');
-    c.header('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
+    c.header(
+      'Cache-Control',
+      isProd ? 'public, max-age=300, stale-while-revalidate=3600' : 'no-cache'
+    );
     c.header('ETag', widgetCache.etag);
     if (c.req.header('if-none-match') === widgetCache.etag) {
       return c.body(null, 304);

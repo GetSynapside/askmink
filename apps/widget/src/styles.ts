@@ -72,6 +72,8 @@ export const WIDGET_CSS = `
 .am-launcher-icon {
   width: 52px;
   padding: 0;
+  font-size: 22px;
+  line-height: 1;
 }
 .am-launcher:hover { transform: translateY(-2px); filter: brightness(1.06); box-shadow: 0 14px 30px rgba(15, 23, 42, 0.25); }
 .am-panel {
@@ -278,6 +280,13 @@ export const WIDGET_CSS = `
   color: var(--am-text-muted);
   background: var(--am-bg);
 }
+.am-footer-link {
+  color: inherit;
+  text-decoration: none;
+}
+.am-footer-brand {
+  font-weight: 600;
+}
 .am-md {
   white-space: normal;
 }
@@ -455,6 +464,18 @@ export const WIDGET_CSS = `
   background: var(--am-bg-muted);
   font-size: 11.5px;
   color: var(--am-text-muted);
+}
+.am-rating-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.am-rating-card .am-stars {
+  gap: 6px;
+}
+.am-rating-card .am-star {
+  font-size: 20px;
+  padding: 2px 3px;
 }
 .am-stars {
   display: flex;

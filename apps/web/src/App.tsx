@@ -26,6 +26,7 @@ import {
   Settings,
   ShoppingBag,
   Sparkles,
+  Star,
   Ticket,
   Trash2,
   User,
@@ -100,6 +101,7 @@ const loadScheduleViews = () => import('@/components/ScheduleViews');
 const loadProductsView = () => import('@/components/ProductsView');
 const loadTicketsView = () => import('@/components/TicketsView');
 const loadLeadsView = () => import('@/components/LeadsView');
+const loadRatingsView = () => import('@/components/RatingsView');
 const loadWebhooksView = () => import('@/components/WebhooksView');
 const loadSettingsByokView = () => import('@/components/SettingsByokView');
 const loadAccountViews = () => import('@/components/AccountViews');
@@ -140,6 +142,7 @@ const KnowledgeView = lazy(() =>
   loadKnowledgeView().then((m) => ({ default: m.KnowledgeView }))
 );
 const LeadsView = lazy(() => loadLeadsView().then((m) => ({ default: m.LeadsView })));
+const RatingsView = lazy(() => loadRatingsView().then((m) => ({ default: m.RatingsView })));
 const ProductsView = lazy(() =>
   loadProductsView().then((m) => ({ default: m.ProductsView }))
 );
@@ -174,6 +177,7 @@ const TAB_PREFETCHERS: Record<string, () => Promise<unknown>> = {
   'schedule-rules': loadScheduleViews,
   tickets: loadTicketsView,
   leads: loadLeadsView,
+  ratings: loadRatingsView,
   webhooks: loadWebhooksView,
   'account/byok': loadSettingsByokView,
   'account/byok/chat': loadSettingsByokView,
@@ -275,6 +279,7 @@ const VALID_TABS = new Set([
   'schedule-rules',
   'tickets',
   'leads',
+  'ratings',
   'webhooks',
   'account/byok',
   'account/byok/chat',
@@ -596,6 +601,13 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
       icon: Users,
       defaultTab: 'leads',
       items: [{ id: 'leads', label: t.navLeads, icon: Users }],
+    },
+    {
+      id: 'ratings',
+      label: t.ratingsNav || 'Ratings',
+      icon: Star,
+      defaultTab: 'ratings',
+      items: [{ id: 'ratings', label: t.ratingsNav || 'Ratings', icon: Star }],
     },
     {
       id: 'schedule',
@@ -1827,6 +1839,17 @@ export function App({ initialSession }: { initialSession?: AuthSessionResponse }
                   t={t}
                   initialLeadId={pendingLeadId}
                   onConsumeInitialLead={() => setPendingLeadId(null)}
+                  onOpenConversation={(conversationId) => {
+                    setPendingConversationId(conversationId);
+                    handleSelectTab('inbox');
+                  }}
+                />
+              )}
+              {tab === 'ratings' && (
+                <RatingsView
+                  agent={activeAgent}
+                  lang={lang}
+                  t={t}
                   onOpenConversation={(conversationId) => {
                     setPendingConversationId(conversationId);
                     handleSelectTab('inbox');

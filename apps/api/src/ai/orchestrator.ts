@@ -708,7 +708,9 @@ export class AgentOrchestrator {
           : language === 'es'
             ? `Ejecuté **${matchedTool.name}** (HTTP ${execRes.status}).`
             : `Executed **${matchedTool.name}** (HTTP ${execRes.status}).`;
-      const estimatedTokens = Math.ceil((input.message.length + assistantText.length) / 4);
+      const inputTokens = Math.ceil(input.message.length / 4);
+      const outputTokens = Math.ceil(assistantText.length / 4);
+      const estimatedTokens = inputTokens + outputTokens;
       const parts: MessagePart[] = [
         { type: 'text', text: assistantText },
         ...cards.map((card): MessagePart => ({ type: 'ui_card', card })),
@@ -755,6 +757,9 @@ export class AgentOrchestrator {
           conversationId,
           eventType: 'conversation_turn',
           tokensEstimated: estimatedTokens,
+          inputTokens,
+          outputTokens,
+          thinkingTokens: 0,
           toolCallsCount: toolTraceLog.length,
         }),
       ]);
@@ -843,7 +848,10 @@ export class AgentOrchestrator {
     }
 
     let assistantText = '';
-    let estimatedTokens = Math.ceil(input.message.length / 4);
+    let inputTokens = Math.ceil(input.message.length / 4);
+    let outputTokens = 0;
+    let thinkingTokens = 0;
+    let estimatedTokens = inputTokens;
 
     if (!isRealLlm) {
       // Deterministic orchestrator path for offline E2E verification (real RAG, real tools, real cards!)
@@ -1053,7 +1061,9 @@ export class AgentOrchestrator {
                 : `Hi! I received your message: "${input.message}". How can I help?`;
         }
       }
-      estimatedTokens += Math.ceil(assistantText.length / 4) + rag.chunks.length * 120;
+      inputTokens += rag.chunks.length * 120;
+      outputTokens = Math.ceil(assistantText.length / 4);
+      estimatedTokens = inputTokens + outputTokens;
     } else {
       // Real Vercel AI SDK multi-step orchestration with tools + RAG + Generative UI
       const ragContextBlock =
@@ -1291,6 +1301,25 @@ export class AgentOrchestrator {
             return { ok: true, ticketId: ticket!.id };
           },
         }),
+        request_rating: aiTool({
+          description:
+            'Show a 1-5 star conversation rating card to the visitor. Call this ONLY at the end of a conversation when the visitor indicates their issue is resolved, says thank you / goodbye, or the interaction is concluding. Never call it mid-conversation or on the first greeting.',
+          parameters: z.object({
+            title: z.string().max(120).optional(),
+            subtitle: z.string().max(240).optional(),
+          }),
+          execute: async (args) => {
+            if (!cards.some((c) => c.type === 'rating_request')) {
+              cards.push({
+                type: 'rating_request',
+                title: args.title,
+                subtitle: args.subtitle,
+              });
+              toolTraceLog.push({ tool: 'request_rating' });
+            }
+            return { ok: true, shown: true };
+          },
+        }),
       };
 
       // Register custom HTTP tools (excluding session-bound params from LLM schema so LLM can't spoof them)
@@ -1388,7 +1417,12 @@ export class AgentOrchestrator {
         }
       }
 
-      const model = buildChatModel(chatCreds, this.config);
+      let observedThinkingTokens = 0;
+      const model = buildChatModel(chatCreds, this.config, {
+        onThinkingTokens: (tokens) => {
+          observedThinkingTokens += tokens;
+        },
+      });
       const providerOptions = buildChatProviderOptions(chatCreds);
       const llmMessages = recentMessages.map((m, idx) => {
         const isLastUser =
@@ -1414,9 +1448,38 @@ export class AgentOrchestrator {
       });
 
       assistantText = genResult.text || 'Done.';
+      const promptTok = genResult.usage?.promptTokens;
+      const completionTok = genResult.usage?.completionTokens;
+      inputTokens =
+        typeof promptTok === 'number' && promptTok > 0
+          ? promptTok
+          : Math.ceil((systemPrompt.length + input.message.length) / 4);
+      outputTokens =
+        typeof completionTok === 'number' && completionTok > 0
+          ? completionTok
+          : Math.ceil(assistantText.length / 4);
       estimatedTokens =
-        (genResult.usage?.totalTokens ?? 0) ||
-        Math.ceil((systemPrompt.length + assistantText.length) / 4);
+        (genResult.usage?.totalTokens ?? 0) || inputTokens + outputTokens;
+      const openaiReasoningTokens = (
+        genResult.providerMetadata as { openai?: { reasoningTokens?: number } } | undefined
+      )?.openai?.reasoningTokens;
+      const stepReasoningText =
+        Array.isArray(genResult.steps) && genResult.steps.length > 0
+          ? genResult.steps
+              .map((s) => s.reasoning)
+              .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+              .join('\n')
+          : typeof genResult.reasoning === 'string'
+            ? genResult.reasoning
+            : '';
+      thinkingTokens =
+        observedThinkingTokens > 0
+          ? observedThinkingTokens
+          : typeof openaiReasoningTokens === 'number' && openaiReasoningTokens > 0
+            ? openaiReasoningTokens
+            : stepReasoningText.length > 0
+              ? Math.min(outputTokens, Math.ceil(stepReasoningText.length / 4))
+              : 0;
     }
 
     const parts: MessagePart[] = [{ type: 'text', text: assistantText }];
@@ -1477,6 +1540,9 @@ export class AgentOrchestrator {
         conversationId,
         eventType: 'conversation_turn',
         tokensEstimated: estimatedTokens,
+        inputTokens,
+        outputTokens,
+        thinkingTokens,
         toolCallsCount: toolTraceLog.length,
       }),
     ]);

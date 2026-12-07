@@ -403,6 +403,9 @@ CREATE TABLE IF NOT EXISTS usage_events (
   conversation_id UUID REFERENCES conversations(id) ON DELETE SET NULL,
   event_type TEXT NOT NULL,
   tokens_estimated INTEGER NOT NULL DEFAULT 0,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  thinking_tokens INTEGER NOT NULL DEFAULT 0,
   tool_calls_count INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -461,6 +464,9 @@ UPDATE workspaces SET chat_model = '' WHERE chat_provider_key_id IS NULL AND cha
 UPDATE workspaces SET embedding_model = '' WHERE embedding_provider_key_id IS NULL AND embedding_model = 'alibaba/qwen3-embedding-0.6b';
 UPDATE agents SET chat_model = '' WHERE chat_provider_key_id IS NULL AND chat_model = 'tencent/hy4-flash';
 UPDATE agents SET embedding_model = '' WHERE embedding_provider_key_id IS NULL AND embedding_model = 'alibaba/qwen3-embedding-0.6b';
+ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS input_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS output_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS thinking_tokens INTEGER NOT NULL DEFAULT 0;
 `;
 
 export async function runMigrations(pool: Pool): Promise<void> {

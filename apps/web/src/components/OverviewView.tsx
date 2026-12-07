@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Paintbrush,
   Sparkles,
+  Star,
   Users,
   X,
 } from 'lucide-react';
@@ -119,7 +120,21 @@ export function OverviewView({
 
   const kpis = overview?.kpis ?? { conversations: 0, openTickets: 0, bookings: 0, leads: 0 };
   const knowledge = overview?.knowledge ?? { total: 0, ready: 0, chunks: 0 };
-  const usage = overview?.usage ?? { turns: 0, tokens: 0, toolCalls: 0 };
+  const usage = overview?.usage ?? {
+    turns: 0,
+    tokens: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    thinkingTokens: 0,
+    toolCalls: 0,
+  };
+  const ratings = overview?.ratings ?? {
+    count: 0,
+    average: 0,
+    distribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 },
+  };
+  const ratingCount = Number(ratings.count ?? 0);
+  const ratingAverage = Number(ratings.average ?? 0);
   const recentTickets: any[] = overview?.recentTickets ?? [];
   const upcomingBookings: any[] = overview?.upcomingBookings ?? [];
 
@@ -135,7 +150,14 @@ export function OverviewView({
   const resetInfo = quota?.period.resetsAt
     ? formatQuotaResetInfo(quota.period.resetsAt, locale, t)
     : null;
-  const hasUsage = usage.tokens > 0 || usage.turns > 0 || usage.toolCalls > 0;
+  const inputTokens = Number(usage.inputTokens ?? 0);
+  const outputTokens = Number(usage.outputTokens ?? 0);
+  const thinkingTokens = Number(usage.thinkingTokens ?? 0);
+  const totalSplitTokens = inputTokens + outputTokens;
+  const hasUsage = usage.tokens > 0 || totalSplitTokens > 0 || usage.turns > 0 || usage.toolCalls > 0;
+  const inputSharePct =
+    totalSplitTokens > 0 ? Math.round((inputTokens / totalSplitTokens) * 100) : 0;
+  const outputSharePct = totalSplitTokens > 0 ? 100 - inputSharePct : 0;
   const chatSharePct =
     usage.turns + usage.toolCalls > 0
       ? Math.round((usage.turns / (usage.turns + usage.toolCalls)) * 100)
@@ -615,8 +637,15 @@ export function OverviewView({
             </Card>
           )}
 
-          {/* Usage & Capacity */}
-          <Card className="p-5 flex flex-col justify-between space-y-4">
+          {/* Usage & Capacity + Customer Satisfaction */}
+          <div
+            className={cn(
+              'grid grid-cols-1 gap-6',
+              checklistHidden ? 'lg:grid-cols-2' : '2xl:grid-cols-2'
+            )}
+          >
+            {/* Usage & Capacity */}
+            <Card className="p-5 flex flex-col justify-between space-y-4">
               <div>
                 <h2 className="text-sm font-semibold text-foreground">{t.usageCapacity}</h2>
                 <div className="mt-2 flex items-baseline gap-2">
@@ -629,11 +658,66 @@ export function OverviewView({
 
               {hasUsage ? (
                 <div className="space-y-3">
-                  <div className="h-2 w-full rounded-full bg-secondary overflow-hidden flex">
-                    <div className="h-full bg-blue-600" style={{ width: `${chatSharePct}%` }} />
-                    <div className="h-full bg-amber-500 flex-1" />
+                  <div
+                    className="h-2 w-full rounded-full bg-secondary overflow-hidden flex"
+                    role="img"
+                    aria-label={
+                      totalSplitTokens > 0
+                        ? `${t.inputTokensLabel}: ${inputSharePct}%, ${t.outputTokensLabel}: ${outputSharePct}%`
+                        : `${t.turnsMetered}: ${chatSharePct}%`
+                    }
+                  >
+                    {totalSplitTokens > 0 ? (
+                      <>
+                        <div className="h-full bg-blue-600" style={{ width: `${inputSharePct}%` }} />
+                        <div className="h-full bg-emerald-500 flex-1" />
+                      </>
+                    ) : (
+                      <>
+                        <div className="h-full bg-blue-600" style={{ width: `${chatSharePct}%` }} />
+                        <div className="h-full bg-amber-500 flex-1" />
+                      </>
+                    )}
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div className="p-2.5 rounded-lg bg-muted/60 border border-border">
+                      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <span className="size-2 rounded-full bg-blue-600 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{t.inputTokensLabel}</span>
+                      </div>
+                      <div className="mt-0.5 flex items-baseline justify-between gap-1">
+                        <span className="font-semibold text-foreground tabular-nums">
+                          {inputTokens.toLocaleString(locale)}
+                        </span>
+                        {totalSplitTokens > 0 && (
+                          <span className="text-[11px] text-muted-foreground tabular-nums">
+                            {inputSharePct}%
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-muted/60 border border-border">
+                      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <span className="size-2 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{t.outputTokensLabel}</span>
+                      </div>
+                      <div className="mt-0.5 flex items-baseline justify-between gap-1">
+                        <span className="font-semibold text-foreground tabular-nums">
+                          {outputTokens.toLocaleString(locale)}
+                          {thinkingTokens > 0 && (
+                            <span className="ml-1 text-[11px] font-normal text-muted-foreground">
+                              ({thinkingTokens.toLocaleString(locale)}{' '}
+                              {t.thinkingTokensSuffix || 'thinking'})
+                            </span>
+                          )}
+                        </span>
+                        {totalSplitTokens > 0 && (
+                          <span className="text-[11px] text-muted-foreground tabular-nums">
+                            {outputSharePct}%
+                          </span>
+                        )}
+                      </div>
+                    </div>
                     <div className="p-2.5 rounded-lg bg-muted/60 border border-border">
                       <div className="text-[11px] text-muted-foreground">{t.turnsMetered}</div>
                       <div className="font-semibold text-foreground tabular-nums mt-0.5">
@@ -654,7 +738,80 @@ export function OverviewView({
                   <p className="text-xs text-muted-foreground leading-relaxed">{t.noUsageYet}</p>
                 </div>
               )}
-          </Card>
+            </Card>
+
+            {/* Customer Satisfaction / Ratings Summary */}
+            <Card className="p-5 flex flex-col justify-between space-y-4">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-foreground">
+                    {t.ratingsSummaryTitle || 'Customer satisfaction'}
+                  </h2>
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="xs"
+                    onClick={() => onNavigate('ratings')}
+                    className="text-blue-600 px-0 h-auto"
+                  >
+                    {t.viewAll}
+                  </Button>
+                </div>
+                <div className="mt-2 flex items-baseline gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-2xl font-semibold text-foreground tabular-nums">
+                    <Star className="size-5 fill-amber-400 text-amber-400 shrink-0" aria-hidden="true" />
+                    <span>{ratingCount > 0 ? ratingAverage.toFixed(1) : '—'}</span>
+                  </span>
+                  <span className="text-xs text-muted-foreground">/ 5</span>
+                  <span className="text-xs text-muted-foreground tabular-nums ml-auto">
+                    {ratingCount.toLocaleString(locale)}{' '}
+                    {ratingCount === 1
+                      ? t.ratingsCountSingleLabel || 'rating'
+                      : t.ratingsCountLabel || 'ratings'}
+                  </span>
+                </div>
+              </div>
+
+              {overviewLoading && !overview ? (
+                <div className="space-y-2" aria-busy="true">
+                  <Skeleton className="h-2 w-full rounded-full" />
+                  <Skeleton className="h-2 w-4/5 rounded-full" />
+                  <Skeleton className="h-2 w-3/5 rounded-full" />
+                </div>
+              ) : ratingCount > 0 ? (
+                <div className="space-y-1.5">
+                  {[5, 4, 3, 2, 1].map((star) => {
+                    const count = Number(ratings.distribution?.[star] ?? 0);
+                    const pct = ratingCount > 0 ? Math.round((count / ratingCount) * 100) : 0;
+                    return (
+                      <div key={star} className="flex items-center gap-2 text-xs">
+                        <span className="w-7 inline-flex items-center gap-0.5 text-muted-foreground tabular-nums shrink-0">
+                          <span>{star}</span>
+                          <Star className="size-3 fill-amber-400 text-amber-400" aria-hidden="true" />
+                        </span>
+                        <div className="flex-1 h-2 rounded-full bg-secondary overflow-hidden">
+                          <div
+                            className="h-full bg-amber-400 rounded-full"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="w-10 text-right text-[11px] text-muted-foreground tabular-nums shrink-0">
+                          {count}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <Progress value={0} />
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    {t.noRatingsYet || 'No conversation ratings recorded yet.'}
+                  </p>
+                </div>
+              )}
+            </Card>
+          </div>
 
           {/* Recent Tickets & Escalations */}
           <Card className="overflow-hidden">

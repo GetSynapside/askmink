@@ -198,10 +198,14 @@ export interface WorkspaceQuotaSummary {
   };
 }
 
+export const LAUNCHER_ICONS = ['sparkles', 'message', 'bot', 'headphones', 'zap'] as const;
+export type LauncherIcon = (typeof LAUNCHER_ICONS)[number];
+
 export const WidgetAppearanceConfigSchema = z.object({
   position: z.enum(['bottom-right', 'bottom-left']).default('bottom-right'),
   theme: z.enum(['light', 'dark']).default('light'),
   launcherStyle: z.enum(['icon', 'pill']).default('icon'),
+  launcherIcon: z.enum(LAUNCHER_ICONS).default('sparkles'),
   launcherLabel: z.string().trim().max(40).default(''),
   cornerStyle: z.enum(['rounded', 'classic', 'sharp']).default('rounded'),
 });
@@ -567,6 +571,11 @@ export type GenerativeUICard =
       toolName: string;
       description: string;
       args: Record<string, unknown>;
+    }
+  | {
+      type: 'rating_request';
+      title?: string;
+      subtitle?: string;
     };
 
 export interface MessagePart {
